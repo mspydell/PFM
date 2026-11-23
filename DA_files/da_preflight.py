@@ -235,7 +235,15 @@ def check_hycom(t_da: DT.datetime, t_fore: DT.datetime, pkl: Path) -> Item:
     """
     import da_pfm_bridge as B
     best = None
-    for k in (0, 1, 2, 3):
+    # Look back a week, not 3 days.  A HYCOM init carries an 8 day forecast, so
+    # an init up to 7 days old can still cover a 24 h DA window; one 8 days old
+    # never can.  The 3 day limit assumed hycom publishes daily, and on
+    # 2026-11-23 it cost a cycle: hycom had published nothing since the
+    # 2026-11-16T12 init, that init covered the window completely (61/61 files
+    # on disk, kept there deliberately by hycom_grabber's reach PIN), and this
+    # loop stopped 3 days short of it.  It then called a nonexistent init the
+    # "best" one and spent three download rounds on it.
+    for k in range(8):
         init = (t_da - DT.timedelta(days=k)).strftime("%Y%m%d")
         names = B.hycom_file_list(init, t_da, t_fore, pkl)
         missing = [f for f in names if not _hycom_file_ok(f)]
