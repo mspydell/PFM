@@ -14,7 +14,8 @@ import os
 
 import pandas as pd
 
-from plot_ent_ddpcr import FUTURE_DAYS, PLOT_DIR, SRC, TZ, first_date, plot_scatter, plot_window, use_backcalc
+from plot_ent_ddpcr import (FUTURE_DAYS, PLOT_DIR, SRC, TZ, first_date, plot_scatter, plot_window, use_backcalc,
+                            use_fill_backcalc)
 
 START = None   # default: the first day with model ENT (2026-11-14 run)
 END = "today"
@@ -27,12 +28,16 @@ def main():
     p.add_argument("--duration", type=int, help="Number of days to plot, ending on --end (both days included)")
     p.add_argument("--out", help="Output PNG path (default: plots/ent_ddpcr_<start>_<end>.png)")
     p.add_argument("--update", action="store_true", help="Download new ddPCR samples into the cache first")
+    p.add_argument("--fill-backcalc", action="store_true",
+                   help="Issued model ENT, and the back-calculated one before the first issued run (2026-11-14)")
     p.add_argument("--no-scatter", action="store_true", help="Time series only, no scatter plot")
     p.add_argument("--backcalc", action="store_true",
                    help="Back-calculated model ENT from 2025-01-01 (plots/ent_ddpcr_*.png)")
     args = p.parse_args()
     if args.backcalc:
         use_backcalc()
+    elif args.fill_backcalc:
+        use_fill_backcalc()
     if args.update:
         from update_cache import update_ddpcr
         os.umask(0o002)

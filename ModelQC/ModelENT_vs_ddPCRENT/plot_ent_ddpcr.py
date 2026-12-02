@@ -52,6 +52,34 @@ def use_backcalc():
                note="back-calculated (make_ent_backcalc_csv.py)\nat each beach's ddPCR station with the LV4 "
                     "history-file dye; one run per day, day 5 with the alpha of the run 4 days earlier.")
 
+
+
+def use_fill_backcalc():
+    """Issued model ENT from the first issued run (2026-11-14) on, the back-calculated one before it, so windows
+    reaching before 2026-11-14 are full. The back-calculated values come from the frozen archive
+    sites_Ent_dye_archive.csv (archive_ent_dye.py), else from make_ent_backcalc_csv.py's output."""
+    arch = os.path.join(CACHE, "sites_Ent_dye_archive.csv")
+    SRC.update(name="fill",
+               fill_csv=arch if os.path.exists(arch) else os.path.join(CACHE, "sites_Ent_backcalc_day1_day5.csv"),
+               note="(web_util/ent_alpha.py), as in the web files from the 2026-11-14 run on;\nbefore it back-calculated at each beach's ddPCR station with the LV4 history-file dye "
+                    "(make_ent_backcalc_csv.py).")
+
+
+def read_model():
+    """Hourly model ENT (<site>_day1/_day5, tz-aware UTC index) of SRC; with use_fill_backcalc() the back-calculated
+    values before the first issued hour. SRC['split'] = first issued hour (fill only)."""
+    path = max(glob.glob(SRC["ent_csv"]))
+    print("reading", os.path.basename(path))
+    m = pd.read_csv(path, parse_dates=["datetime_utc"], index_col="datetime_utc")
+    if SRC["name"] == "fill":
+        b = pd.read_csv(SRC["fill_csv"], parse_dates=["datetime_utc"], index_col="datetime_utc")
+        b = b[[c for c in b.columns if c in m.columns]]          # drop the archive's source column
+        SRC["split"] = m.index.min().tz_localize("UTC")
+        m = pd.concat([b[b.index < m.index.min()], m])
+    m.index = m.index.tz_localize("UTC")
+    return m
+
+
 ENT_HIGH = 1e5                       # ent_alpha.THRESH_ENT[1]
 ENT_LO, ENT_HI = 1e1, 1e6            # ENT axis: lower fixed, upper at least ENT_HI (ent_lims())
 
@@ -75,11 +103,7 @@ BAND_LO, BAND_HI = 1e-3, 1e12        # band extents beyond the axis
 
 def load_window(t0, t1):
     """(model ENT, ddPCR) of the window t0..t1 (tz-aware); ddPCR up to min(t1, now)."""
-    path = max(glob.glob(SRC["ent_csv"]))
-    print("reading", os.path.basename(path))
-    m = pd.read_csv(path, parse_dates=["datetime_utc"], index_col="datetime_utc")
-    m.index = m.index.tz_localize("UTC")
-    return m.loc[t0:t1], load_ddpcr(t0, min(t1, pd.Timestamp.now(TZ)))
+    return read_model().loc[t0:t1], load_ddpcr(t0, min(t1, pd.Timestamp.now(TZ)))
 
 
 def pairs(model, e, col):
@@ -136,7 +160,11 @@ def bands(ax, horizontal=True, scale=1.0):
 
 def first_date():
     """First Pacific day with model ENT in the cache (plain date, no time zone)."""
-    m = pd.read_csv(max(glob.glob(SRC["ent_csv"])), usecols=["datetime_utc"], parse_dates=["datetime_utc"])
+    if SRC["name"] == "fill":
+        path = SRC["fill_csv"]
+    else:
+        path = max(glob.glob(SRC["ent_csv"]))
+    m = pd.read_csv(path, usecols=["datetime_utc"], parse_dates=["datetime_utc"])
     return m["datetime_utc"].min().tz_localize("UTC").tz_convert(TZ).tz_localize(None).normalize()
 
 
@@ -185,7 +213,7 @@ def plot_window(t0, t1, out_path, title, locator=None, tick_fmt=None):
              + SRC["note"] +
              f"\nr, bias: log10(model) vs log10(ddPCR), each past sample paired with the mean model ENT within "
              f"±{PAIR_HOURS} h; same category: both green, both yellow or both red.", fontsize=7.5)
-    fig.tight_layout(rect=(0, 0.035 if SRC["name"] == "backcalc" else 0.025, 1, 0.95))
+    fig.tight_layout(rect=(0, 0.025 if SRC["name"] == "issued" else 0.035, 1, 0.95))
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
     print("wrote", out_path)

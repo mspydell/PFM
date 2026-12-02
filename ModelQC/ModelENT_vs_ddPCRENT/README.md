@@ -38,8 +38,9 @@ python plot_alpha.py --backcalc --start 2025-01-01                          # al
 | `plot_ent_ddpcr_range.py` | The same for any start and end dates, plus the scatter (`<name>_scatter.png`). |
 | `plot_alpha.py` | Alpha plots for a window (default: from the first run with alpha to today): `alpha_<start>_<end>.png`, alpha of each run at the three beaches and the pairs behind each fit; `ent_components_<start>_<end>.png`, per beach model dye, model ENT, ddPCR ENT (top) and alpha with each sample's ddPCR/dye (bottom). |
 | `plot_county_dye_ent.py` | SD County style plot (as `~/Python_files/DataForSDCounty/plot_county_dye_ent.py`): dye day 1/5 on the left axis (from 1e-7), Ent_dye day 1/5 and ddPCR on the right, r(dye) and r(Ent_dye) in the panel titles; default the past 40 days + 5 forecast days -> `plots/county_dye_ent_ddpcr_<start>_<end>.png`. `--backcalc`: back-calculated Ent_dye with the history-file dye, from 2025-01-01. |
-| `make_plots_web.sh` | QC-website plots: updates the model ENT cache, then writes two 40-day plots (+ 5 forecast days) to `plots_web/` with fixed names (overwritten each run): `ENTdye_ddPCR_40days.png` (model ENT vs ddPCR; starts at the 2026-11-14 run until 40 days of model ENT exist) and `dye_ENTdye_ddPCR_40days.png` (SD County style dye + Ent_dye, `plot_county_dye_ent.py`). `--update` downloads new ddPCR first; `PYTHON=` picks the interpreter. Scatter, alpha and components plots are made by hand into `plots/`. |
+| `make_plots_web.sh` | QC-website plots: updates the model ENT caches and the archive, then writes two 40-day plots (+ 5 forecast days) to `plots_web/` with fixed names (overwritten each run): `ENTdye_ddPCR_40days.png` (model ENT vs ddPCR) and `dye_ENTdye_ddPCR_40days.png` (SD County style dye + Ent_dye, `plot_county_dye_ent.py`). Both use `--fill-backcalc`: the issued model ENT from the 2026-11-14 run on and, before it, the back-calculated one from the archive (no line marks the switch), so they always cover 40 days. `--update` downloads new ddPCR first; `PYTHON=` picks the interpreter. Scatter, alpha and components plots are made by hand into `plots/`. |
 | `make_ent_backcalc_csv.py` | Back-calculated alpha and model ENT from 2025-01-01 (see Back-calculated alpha). |
+| `archive_ent_dye.py` | Append-only archive of hourly Ent_dye day 1/5 at the three beaches from 2025-01-01 (`sites_Ent_dye_archive.csv`): back-calculated before the first issued run (2026-11-14), issued after. Rows are never rewritten; each run appends the hours before the newest issued run. |
 | `qc_paths.py` | Finds `../Dye_vs_ddPCRENT` (or the repo's `ddPCR_ENT`). |
 
 ## Running
@@ -72,6 +73,7 @@ In the components plot the dye axis (right) is the ENT axis divided by 1.413e8, 
 |---|---|
 | `sites_Ent_day1_day5_<YYYYMMDDHH>.csv` | Hourly model ENT, `<site>_day1`, `<site>_day5`. UTC. Only the newest is kept. |
 | `sites_Ent_backcalc_day1_day5.csv`, `sites_alpha_backcalc_runs.csv` | The back-calculation: hourly model ENT day 1/day 5 at the three beaches; per run alpha, pairs and status (ok / constant). |
+| `sites_Ent_dye_archive.csv` | Archive (append-only) of hourly Ent_dye from 2025-01-01: `<site>_day1`, `<site>_day5` for IB_pier, SilverStrand, Coronado_AvLunar, and `source` (backcalc before 2026-11-14 01 UTC, issued from it). UTC. Written by `archive_ent_dye.py`; the 40-day website plots read the back-calculated part from it. |
 | `sites_alpha_runs.csv` | Per run, from the web file: `alpha_status`, `alpha_<site>` (shoreline_alpha at the site), `alpha_<station>` and `n_<station>` (alpha_stations, alpha_stations_npairs) at EH-030, IB-068, IB-079. |
 
 ddPCR comes from `../Dye_ddPCRENT/ddpcr_ent_recent.csv`; model dye in the components plot from `../Dye_ddPCRENT/sites_dye_tot_day1_day5_*.csv`.
