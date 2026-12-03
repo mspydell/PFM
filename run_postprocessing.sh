@@ -88,3 +88,8 @@ cd /home/ffeddersen/PFM_NEW/ModelQC/Moorings
 # make current DA QC
 cd /home/ffeddersen/PFM_NEW/ModelQC_DA
 ./make_modelqc_DA.sh
+
+# make files for SD County
+cd /home/ffeddersen/PFM_NEW/DataForSDCounty
+
+
