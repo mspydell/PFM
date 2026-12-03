@@ -130,7 +130,7 @@ def stats(x, y):
 
 
 def stats_text(s):
-    return (f"r = {s['r']:.2f}, bias = {s['bias']:+.2f} log10 (x{10 ** s['bias']:.2g}), "
+    return (f"r = {s['r']:.2f}, "
             f"same category {100 * s['hit']:.0f}% (n={s['n']})")
 
 
@@ -209,11 +209,7 @@ def plot_window(t0, t1, out_path, title, locator=None, tick_fmt=None):
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter(tick_fmt, tz=TZ))
     axes[-1].set_xlabel("Date (Pacific time, PDT/PST)")
     fig.suptitle(SRC["title"] + title)
-    fig.text(0.01, 0.005, "Model ENT = alpha x total dye, alpha the 30-day trailing geometric mean of ddPCR ENT/dye "
-             + SRC["note"] +
-             f"\nr, bias: log10(model) vs log10(ddPCR), each past sample paired with the mean model ENT within "
-             f"±{PAIR_HOURS} h; same category: both green, both yellow or both red.", fontsize=7.5)
-    fig.tight_layout(rect=(0, 0.025 if SRC["name"] == "issued" else 0.035, 1, 0.95))
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
     print("wrote", out_path)

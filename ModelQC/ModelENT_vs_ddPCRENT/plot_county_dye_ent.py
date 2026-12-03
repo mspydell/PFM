@@ -38,7 +38,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 import qc_paths  # noqa: F401,E402  (puts Dye_vs_ddPCRENT on sys.path)
-from plot_dye_ddpcr import (DYE_CSV_GLOB, ENT_THRESHOLD, FUTURE_DAYS, PAIR_HOURS,  # noqa: E402
+from plot_dye_ddpcr import (DYE_CSV_GLOB, ENT_THRESHOLD, FUTURE_DAYS,  # noqa: E402
                             SITES, TZ, Y0, Y1, Y2, auto_ticks, dye_ent_corr, load_ddpcr)
 from plot_ent_ddpcr import (PLOT_DIR, SRC, TS_DECADES, ent_lims, first_date, read_model,  # noqa: E402
                             use_backcalc, use_fill_backcalc)
@@ -134,15 +134,7 @@ def plot_window(t0, t1, out_path, title):
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter(tick_fmt, tz=TZ))
     axes[-1].set_xlabel("Date (Pacific time, PDT/PST)")
     fig.suptitle(SRC["title"] + title, fontsize=11 if SRC["title"] else None)
-    what = {"issued": "website model ENT = alpha x dye (alpha: 30-day fit to ddPCR), from the 2026-11-14 run on",
-            "backcalc": "alpha x history-file dye, alpha back-calculated (make_ent_backcalc_csv.py), from 2025-01-01",
-            "fill": "website model ENT = alpha x dye (alpha: 30-day fit to ddPCR) from the 2026-11-14 run on; before "
-                    "it alpha back-calculated\nat each beach's ddPCR station x history-file "
-                    "dye (make_ent_backcalc_csv.py)"}[SRC["name"]]
-    fig.text(0.01, 0.005, f"Ent_dye: {what}. Grey dotted line: now; model after it is forecast.\nr: Pearson "
-             f"correlation of log10(day-1 model) and log10(ddPCR ENT); each sample paired with the mean model value "
-             f"within ±{PAIR_HOURS} h, past samples in the window.", fontsize=8)
-    fig.tight_layout(rect=(0, 0.035 if SRC["name"] == "fill" else 0.025, 1, 0.95))
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
     print("wrote", out_path)
