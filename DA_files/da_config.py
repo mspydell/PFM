@@ -308,8 +308,10 @@ def budget_check() -> tuple[float, float, str]:
 # ---------------------------------------------------------------------------
 # DA settings.  See roms_fourdvar for the provenance of each.
 # ---------------------------------------------------------------------------
-ROMS_EXE_DA = SCRATCH / "LV1" / "Run" / "romsM_DA_IC"   # IC-only; BC-adjust blew
-                                                        # up at the NW corner
+# IC-only (BC-adjust blew up at the NW corner), RPCG minimiser since 2026-12-04:
+# monotone J and a 10-16% lower analysis misfit than the default congrad solver,
+# same cost (roms_fourdvar B/R-note experiment S1).  Revert: "romsM_DA_IC".
+ROMS_EXE_DA = SCRATCH / "LV1" / "Run" / "romsM_DA_IC_RPCG"
 ROMS_EXE_FWD = "romsM_forward"
 ROMS_EXE_LV4 = "coawstM_noanapassive"   # ANA_PASSIVE undef -> IC dye honoured
 

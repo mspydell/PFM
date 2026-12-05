@@ -246,7 +246,7 @@ missing credential is now an error rather than a silent dependency on the cache.
 | setting | value | why |
 |---|---|---|
 | `BLEND_SPACE` | `D` | blending `h` needs a `Dcrit − ζ` clip that inverts the parent column at a deep low tide (50 → 0.145 °C/km on LV4, 2026-02-03) |
-| `ROMS_EXE_DA` | `romsM_DA_IC` | IC-only; boundary adjustment blew up at the NW corner |
+| `ROMS_EXE_DA` | `romsM_DA_IC_RPCG` | IC-only (boundary adjustment blew up at the NW corner); RPCG minimiser since 2026-12-04 (B/R-note experiment S1: monotone J, analysis misfit 10-16% lower, same cost). Built from roms_fourdvar `compiling/fourdvar_v2_rpcg.h`; previous binary `romsM_DA_IC` kept alongside |
 | `ROMS_EXE_LV4` | `coawstM_noanapassive` | `ANA_PASSIVE` undef so IC-file dye is honoured |
 | `HFR_RES` | `2km` | measured 2026-10-06: 6 km lags ~4.8 h, 1 and 2 km ~1.8 h. Latency, not resolution |
 | `OBS_ERROR_VAR` | 0.015 | smallest that stayed stable from a poor IC; Desroziers suggests ~2× too large |
