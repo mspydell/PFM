@@ -11,7 +11,8 @@ with the mean model value within +-3 h.
 
 Default: the issued Ent_dye (website sites_Ent_dye, from the 2026-11-14 run on; earlier dates have dye only)
 with the website dye (sites_dye_tot). --backcalc: the back-calculated Ent_dye of make_ent_backcalc_csv.py
-(from 2025-01-01) with the history-file dye it was fitted to.
+(from 2025-01-01) with the history-file dye it was fitted to. --fill-backcalc: the issued Ent_dye, and before the
+first issued run the back-calculated one; dye stays the website dye.
 
 Data (caches, not refreshed here; run make_ent_csv.py / make_ent_backcalc_csv.py first):
   dye     Dye_ddPCRENT/sites_dye_tot_day1_day5_<run>.csv  (--backcalc: station_dye01_dye02_day1/5.csv)
@@ -37,9 +38,10 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 import qc_paths  # noqa: F401,E402  (puts Dye_vs_ddPCRENT on sys.path)
-from plot_dye_ddpcr import (DYE_CSV_GLOB, ENT_THRESHOLD, FUTURE_DAYS, PAIR_HOURS,  # noqa: E402
+from plot_dye_ddpcr import (DYE_CSV_GLOB, ENT_THRESHOLD, FUTURE_DAYS,  # noqa: E402
                             SITES, TZ, Y0, Y1, Y2, auto_ticks, dye_ent_corr, load_ddpcr)
-from plot_ent_ddpcr import PLOT_DIR, SRC, TS_DECADES, ent_lims, first_date, use_backcalc  # noqa: E402
+from plot_ent_ddpcr import (PLOT_DIR, SRC, TS_DECADES, ent_lims, first_date, read_model,  # noqa: E402
+                            use_backcalc, use_fill_backcalc)
 
 # ENT axis as ent_ddpcr_*.png (ent_lims of the same Ent_dye + ddPCR, fixed 1.413e1..1.413e6, higher peaks
 # cut off); the dye axis is the ENT axis / ALPHA0 = 1e-7..1e-2, so ENT 1413 lines up with dye 1e-5
@@ -64,12 +66,8 @@ def load(t0, t1):
         print("reading", os.path.basename(f))
         dye = pd.read_csv(f, parse_dates=["datetime_utc"], index_col="datetime_utc")
     dye.index = dye.index.tz_localize("UTC")
-    files = glob.glob(SRC["ent_csv"])
-    if files:
-        print("reading", os.path.basename(max(files)))
-        ent = pd.read_csv(max(files), parse_dates=["datetime_utc"], index_col="datetime_utc")
-        ent.index = ent.index.tz_localize("UTC")
-        ent = ent.loc[t0:t1]
+    if glob.glob(SRC["ent_csv"]):
+        ent = read_model().loc[t0:t1]
     else:
         print("no Ent_dye cache file; plotting without Ent_dye", file=sys.stderr)
         ent = pd.DataFrame()
@@ -136,13 +134,7 @@ def plot_window(t0, t1, out_path, title):
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter(tick_fmt, tz=TZ))
     axes[-1].set_xlabel("Date (Pacific time, PDT/PST)")
     fig.suptitle(SRC["title"] + title, fontsize=11 if SRC["title"] else None)
-    what = ("website model ENT = alpha x dye (alpha: 30-day fit to ddPCR), from the 2026-11-14 run on"
-            if SRC["name"] != "backcalc" else
-            "alpha x history-file dye, alpha back-calculated (make_ent_backcalc_csv.py), from 2025-01-01")
-    fig.text(0.01, 0.005, f"Ent_dye: {what}. Grey dotted line: now; model after it is forecast.\nr: Pearson "
-             f"correlation of log10(day-1 model) and log10(ddPCR ENT); each sample paired with the mean model value "
-             f"within ±{PAIR_HOURS} h, past samples in the window.", fontsize=8)
-    fig.tight_layout(rect=(0, 0.025, 1, 0.95))
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     fig.savefig(out_path, dpi=150)
     plt.close(fig)
     print("wrote", out_path)
@@ -156,9 +148,13 @@ def main():
     p.add_argument("--out", help="Output PNG (default: plots/county_dye_ent_ddpcr_<start>_<end>.png)")
     p.add_argument("--update", action="store_true", help="Download new ddPCR samples into the cache first")
     p.add_argument("--backcalc", action="store_true", help="Back-calculated Ent_dye from 2025-01-01")
+    p.add_argument("--fill-backcalc", action="store_true",
+                   help="Issued Ent_dye, and the back-calculated one before the first issued run (2026-11-14)")
     args = p.parse_args()
     if args.backcalc:
         use_backcalc()
+    elif args.fill_backcalc:
+        use_fill_backcalc()
     if args.update:
         from update_cache import update_ddpcr
         os.umask(0o002)
