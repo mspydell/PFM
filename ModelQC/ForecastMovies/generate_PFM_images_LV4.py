@@ -5,7 +5,7 @@ vectors, and Hwave with wave-direction arrows.
 The LV4 counterpart of sdpm_py_util/generate_PFM_images_LV123.py: it only makes the images (the
 movies are made elsewhere, make_movies.sh). Same file names as before, so make_movies.sh and
 copy_forecast_to_dataSIO.sh need no change:
-    <out>/his_<var>_LV4_<YYYYMMDDHHMM of the run>_<hhh>hr.png     var = dye_01, dye_02, tempuv, Hwave
+    <out>/his_<var>_LV4_<YYYYMMDDHH of the run>_<hhh>hr.png     var = dye_01, dye_02, tempuv, Hwave
 one every --every hours (default 2) from hour 0 to the end of the run.
 
 - Maps are in lon/lat with the true aspect ratio (1 km is the same length east-west and north-south).
@@ -492,7 +492,7 @@ def frame(job):
         cb.set_ticks(tk[(tk >= levels[0] - 1e-9) & (tk <= levels[-1] + 1e-9)])
     cb.ax.xaxis.set_major_formatter(lambda x, _: f"{x:.1f}")      # one decimal on every colour bar
     cb.ax.tick_params(labelsize=FS_TICK)
-    name = os.path.join(out, f"his_{var}_LV4_{run:%Y%m%d%H%M}_{hour:03d}hr.png")
+    name = os.path.join(out, f"his_{var}_LV4_{run:%Y%m%d%H}_{hour:03d}hr.png")
     fig.savefig(name, dpi=DPI)
     plt.close(fig)
     return name

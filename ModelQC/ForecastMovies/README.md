@@ -14,7 +14,7 @@ Options: `--zooms` (add the zoom panels), `--vars` (dye_01 dye_02 tempuv Hwave, 
 
 ## Images
 
-- Same names as the earlier LV4 images, so `make_movies.sh` and `copy_forecast_to_dataSIO.sh` find them: `his_<var>_LV4_<YYYYMMDDHHMM of the run>_<hhh>hr.png`, var = `dye_01`, `dye_02`, `tempuv`, `Hwave`, every 2 h from hour 0 to 120.
+- Same names as the earlier LV4 images, so `make_movies.sh` and `copy_forecast_to_dataSIO.sh` find them: `his_<var>_LV4_<YYYYMMDDHH of the run>_<hhh>hr.png` (e.g. `his_dye_02_LV4_2026120600_000hr.png`), var = `dye_01`, `dye_02`, `tempuv`, `Hwave`, every 2 h from hour 0 to 120.
 - True aspect ratio (the map is scaled by cos latitude), 1080 × 2102 pixels (with `--zooms`: 2906 × 2102 for dye and temperature), the same for every image and even (libx264 / yuv420p).
 - Colours: top model layer. Dye: log<sub>10</sub> of the fraction, −5.5 to −1 in steps of 0.5, `magma_r` (as before). Temperature: cmocean `thermal` without its darkest 15 % (so the black arrows stay visible), 2nd–98th percentile of the run over water at least 10 m deep (`TEMP_DEPTH`; the bay and the estuary would otherwise stretch the scale past the ocean signal). H<sub>s</sub>: cmocean `amp`, 0 to the 99th percentile. One colour scale per movie (`turbo` for both if cmocean is not installed). Colour-bar labels with one decimal; temperature and H<sub>s</sub> ticks at steps of 0.1, 0.2, 0.5, … (at most about 7).
 - Fonts: title 13 pt, colour-bar label 12 pt, ticks 11 pt (`FS_*`); the arrow note is on a second line of the colour-bar label.
