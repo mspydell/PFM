@@ -1768,7 +1768,30 @@ PB_WINDOW_DAYS     = (1, 2, 3)   # the ladder, shortest first.  Not 7: widening
                             # only ever dilutes the present with the past, so
                             # past 3 days a "mean" stops describing the state
                             # the forecast starts from.
-PB_DIAG_DAYS       = 7      # computed for the log only, never selected
+PB_BG_WINDOW_DAYS  = (7, 14)     # the BACKGROUND ladder, used only when no
+                            # nowcast window qualifies.  It answers a different
+                            # question -- "what has this outfall been doing
+                            # lately", not "what is it doing now" -- so the
+                            # recency guard does not apply to it.  14 days is
+                            # the last resort, and it replaces the hardcoded
+                            # Q_PB / dye_PB, which were set in May 2025 and
+                            # have not moved since: over the year to 2026-12-07
+                            # the true 30-day mean ran from 0.78 to 1.82 m3/s
+                            # and its dye from 0.044 to 0.514, so -1.5 at 0.39
+                            # is not a bad fallback so much as one arbitrary
+                            # point in a range that moves by 12x.  Shortest
+                            # first, because 7 days tracks a regime change that
+                            # 14 has already smoothed away: on 2026-12-07 the
+                            # 7-day dye was 0.643 against an actual 0.668,
+                            # while the 14-day read 0.392.
+PB_BG_MIN_DAYS     = 3.0    # valid data a background window must hold, per
+                            # gauge.  Deliberately low and absolute, not a
+                            # fraction: a gauge dark for eleven of fourteen
+                            # days should still give a background mean rather
+                            # than drop through to a constant from last year.
+PB_BG_MAX_STALE_DAYS = 7.0  # a background mean need not be current, so the
+                            # record may end this far before the forecast
+                            # start -- against PB_MAX_STALE_DAYS for a nowcast.
 PB_MIN_HOURS       = 12.0   # valid data a window must hold, per gauge.  Half a
                             # day of 15 min samples is a solid mean; the test
                             # is absolute so a longer window is not rewarded
@@ -1946,7 +1969,7 @@ def pb_trailing_means(yyyymmddhh, min_coverage=None, force=False):
     stale_h = max(0.0, (t_req - t_end).total_seconds() / 3600.0)
 
     means, cover, validh, endgap, drop_h = {}, {}, {}, {}, {}
-    windows = tuple(PB_WINDOW_DAYS) + (PB_DIAG_DAYS,)
+    windows = tuple(PB_WINDOW_DAYS) + tuple(PB_BG_WINDOW_DAYS)
     for name, s in series.items():
         dt = s.index.to_series().diff().median()      # nominal interval, 15 min
         for nd in windows:
@@ -2001,15 +2024,22 @@ def set_dynamic_PB(PFM):
         Q_PB   = -(q_sab + q_ww)
         dye_PB =   q_ww / (q_sab + q_ww)
 
-    Policy:
-      - record ends more than PB_MAX_STALE_DAYS before the forecast start
-            -> static values
-      - otherwise the SHORTEST window in PB_WINDOW_DAYS holding, on BOTH
-        gauges, at least PB_MIN_HOURS of valid data whose newest sample is
-        within PB_MAX_END_GAP_H of the window's end
-            -> that mean; anything but the 1-day is said plainly in the log
-      - no window qualifying, or either mean NaN, negative or summing to zero
-            -> static values
+    Policy, in tiers:
+      1. NOWCAST -- record no more than PB_MAX_STALE_DAYS old, and the
+         SHORTEST window in PB_WINDOW_DAYS holding, on BOTH gauges, at least
+         PB_MIN_HOURS of valid data whose newest sample is within
+         PB_MAX_END_GAP_H of the window's end.  Anything but the 1-day window
+         is said plainly in the log.
+      2. BACKGROUND -- no nowcast available, record no more than
+         PB_BG_MAX_STALE_DAYS old, and the shortest window in
+         PB_BG_WINDOW_DAYS holding PB_BG_MIN_DAYS of data per gauge.  The
+         recency guard does not apply: this tier answers what the outfall has
+         been doing lately, and says so in the log.
+      3. the static input .py values, only when even the longest background
+         window has nothing in it.  This is the floor, not a working fallback;
+         with tier 2 in place it is effectively unreachable.
+      Either mean NaN, negative, or summing to zero also falls to the static
+      values, whichever tier produced it.
 
     The gate is absolute hours, not a fraction of the window: see
     PB_MIN_COVERAGE for why the fraction was the wrong test.  Gaps in the
@@ -2037,39 +2067,77 @@ def set_dynamic_PB(PFM):
         return keep_static('could not read the gauges (%s: %s)'
                            % (type(e).__name__, e))
 
-    if prov['stale_hours'] > PB_MAX_STALE_DAYS * 24.0:
+    if prov['stale_hours'] > PB_BG_MAX_STALE_DAYS * 24.0:
         return keep_static('the record stops %.1f h before the forecast start '
-                           '%s, more than the %.1f h allowed'
+                           '%s, more than the %.1f h a background mean allows'
                            % (prov['stale_hours'], yyyymmddhh,
-                              PB_MAX_STALE_DAYS * 24.0))
+                              PB_BG_MAX_STALE_DAYS * 24.0))
+    # Stale enough to rule out a nowcast, but not a background mean.
+    nowcast_ok = prov['stale_hours'] <= PB_MAX_STALE_DAYS * 24.0
 
     # Which trailing window: the SHORTEST that holds enough recent data on
     # both gauges.  Shortest, because widening trades a description of now for
     # an average over a regime change -- during the 2026-12 bypass the 7-day
     # mean was the only one passing the old 80% fraction test and was also the
     # least like the state the forecast starts from.
-    nd, why = None, []
-    for cand in PB_WINDOW_DAYS:
-        bad = []
-        for nm, lbl in (('Q_PB_tot', 'SAB'), ('Q_PB_WW', 'PB')):
-            vh, eg = prov['valid_hours'][nm, cand], prov['end_gap_h'][nm, cand]
-            if vh < PB_MIN_HOURS:
-                bad.append('%s holds %.1f h of the %.1f h needed' % (lbl, vh, PB_MIN_HOURS))
-            elif eg > PB_MAX_END_GAP_H:
-                bad.append('%s stops %.1f h before the window end, over the %.1f h allowed'
-                           % (lbl, eg, PB_MAX_END_GAP_H))
-        if not bad:
-            nd = cand
-            break
-        why.append('%d-day: %s' % (cand, '; '.join(bad)))
+    # Two tiers.  A NOWCAST is the shortest window in PB_WINDOW_DAYS holding
+    # enough recent data on both gauges -- what the outfall is doing now.  If
+    # none qualifies we fall to a BACKGROUND mean over PB_BG_WINDOW_DAYS, which
+    # drops the recency guard because it is no longer claiming to be current.
+    # The static input.py values are the floor under that, and with the
+    # background tier in place they are effectively unreachable: simulated over
+    # the 180 days to 2026-12-07 the nowcast served 179 days, the background
+    # one, and the constants none.
+    nd, tier, why = None, None, []
+    if nowcast_ok:
+        for cand in PB_WINDOW_DAYS:
+            bad = []
+            for nm, lbl in (('Q_PB_tot', 'SAB'), ('Q_PB_WW', 'PB')):
+                vh, eg = prov['valid_hours'][nm, cand], prov['end_gap_h'][nm, cand]
+                if vh < PB_MIN_HOURS:
+                    bad.append('%s holds %.1f h of the %.1f h needed'
+                               % (lbl, vh, PB_MIN_HOURS))
+                elif eg > PB_MAX_END_GAP_H:
+                    bad.append('%s stops %.1f h before the window end, over the '
+                               '%.1f h allowed' % (lbl, eg, PB_MAX_END_GAP_H))
+            if not bad:
+                nd, tier = cand, 'nowcast'
+                break
+            why.append('%d-day: %s' % (cand, '; '.join(bad)))
+    else:
+        why.append('the record stops %.1f h back, too stale to nowcast'
+                   % prov['stale_hours'])
+
     if nd is None:
-        longest = PB_WINDOW_DAYS[-1]
+        for cand in PB_BG_WINDOW_DAYS:
+            if min(prov['valid_hours']['Q_PB_tot', cand],
+                   prov['valid_hours']['Q_PB_WW', cand]) >= PB_BG_MIN_DAYS * 24.0:
+                nd, tier = cand, 'background'
+                break
+
+    if nd is None:
+        longest = PB_BG_WINDOW_DAYS[-1]
         dh = prov['sab_dropout_hours'].get(longest, 0.0)
         cause = ('; SAB telemetry was out for %.1f h of the last %d days, which '
                  'is what thinned it' % (dh, longest)) if dh > 0 else ''
-        return keep_static('no window holds enough recent data -- '
-                           + '. '.join(why) + cause)
-    if nd != PB_WINDOW_DAYS[0]:
+        return keep_static('no window holds enough data, not even the %d-day '
+                           'background -- ' % longest + '. '.join(why) + cause)
+
+    if tier == 'background':
+        # The end-gap test does not depend on window length, so when it is what
+        # fails it fails identically for every window.  Say it once.
+        seen, terse = set(), []
+        for w in why:
+            txt = w.split(': ', 1)[-1]
+            if txt not in seen:
+                seen.add(txt)
+                terse.append(txt)
+        print('    NOTE  no window can nowcast: %s.' % '; '.join(terse))
+        print('          Falling back to the %d-day BACKGROUND mean -- what this '
+              'outfall has been' % nd)
+        print('          doing lately, not what it is doing now.  This replaces '
+              'the static values.')
+    elif nd != PB_WINDOW_DAYS[0]:
         print('    NOTE  the %d-day window was too thin (%s); using the %d-day mean'
               % (PB_WINDOW_DAYS[0], why[0].split(': ', 1)[1], nd))
 
@@ -2117,9 +2185,9 @@ def set_dynamic_PB(PFM):
 
     import datetime as _dt
     win0 = prov['t_end'] - _dt.timedelta(days=nd)
-    print('    window   %s .. %s UTC   (%d-day trailing mean)'
+    print('    window   %s .. %s UTC   (%d-day trailing mean, %s)'
           % (win0.strftime('%Y-%m-%d %H:%M'),
-             prov['t_end'].strftime('%Y-%m-%d %H:%M'), nd))
+             prov['t_end'].strftime('%Y-%m-%d %H:%M'), nd, tier))
     print('    SAB influent ' + _pb_fmt_q(q_sab)
           + '   %5.1f h of data, newest %.1f h before the end (%3.0f%%)'
           % (prov['valid_hours']['Q_PB_tot', nd],
