@@ -1,4 +1,4 @@
-"""Folders of the shared QC code, found next to this folder.
+"""Folders of the shared QC code, found two levels up (~/modelQC_DA/SBOO_currents).
 
 In the PFM repository: ../ModelQC/Moorings/common (formerly ../Hydro_QC/Moorings/common) and ../ddPCR_ENT;
 in the home directory (~/modelQC_DA next to ~/modelQC): ../modelQC/Moorings/common and
@@ -11,7 +11,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 def _first(*options):
     for parts in options:
-        p = os.path.normpath(os.path.join(HERE, '..', *parts))
+        p = os.path.normpath(os.path.join(HERE, '..', '..', *parts))
         if os.path.isdir(p):
             return p
     raise SystemExit(f'none of these folders exist: {options}')
