@@ -1696,6 +1696,13 @@ def get_forecasted_Q_IBWC(pkl_fnm):
 #   SAB  Discharge.Telemetry-ADS-mgd@11-SAB-Pre      plant influent  -> Q_PB_tot
 #   PB   Discharge.Telemetry-ADS-mgd@11-PUNTA-BANDERA beach channel  -> Q_PB_WW
 #
+# These are PARALLEL paths, not nested ones.  The diversion that feeds the
+# beach channel sits UPSTREAM of the plant, so channel water never crosses the
+# influent gauge, and both paths reach the ocean at Punta Bandera: treated
+# effluent from the plant plus raw flow down the channel.  The key 'Q_PB_tot'
+# is therefore a misnomer kept for compatibility -- it is the influent alone,
+# not the total.  set_dynamic_PB forms the total as SAB + PB.
+#
 # Both requests pass UnitID=128, so the CSVs arrive in m3/s already, and
 # Timezone=0, so the stamps are UTC and compare directly with PFM['fetch_time'].
 #
@@ -1746,7 +1753,53 @@ PB_MAX_STALE_DAYS  = 1.0    # how far the record may end BEFORE the forecast sta
                             # PB_MIN_COVERAGE below is the real quality guard.
 PB_ZERO_RUN        = 8      # samples (2 h at 15 min).  A SAB zero-run at least
                             # this long is a telemetry dropout, not real zero flow.
-PB_MIN_COVERAGE    = 0.8    # below this the 1-day window is too thin to trust
+PB_MIN_COVERAGE    = 0.8    # legacy fraction, reported in the log but no longer
+                            # the gate.  See PB_MIN_HOURS: a FRACTION of the
+                            # window is the wrong test, because it rejects a
+                            # short window holding plenty of recent data while
+                            # accepting a long one that averages across a
+                            # regime change.  On 2026-12-08 the 1-day window
+                            # held 16.5 contiguous hours of SAB ending at
+                            # t_end -- a sound estimate of the current state --
+                            # and was rejected at 69%, while the only window
+                            # that reached 80% was the 7-day, which smeared the
+                            # 12-01 bypass together with the week before it.
+PB_WINDOW_DAYS     = (1, 2, 3)   # the ladder, shortest first.  Not 7: widening
+                            # only ever dilutes the present with the past, so
+                            # past 3 days a "mean" stops describing the state
+                            # the forecast starts from.
+PB_BG_WINDOW_DAYS  = (7, 14)     # the BACKGROUND ladder, used only when no
+                            # nowcast window qualifies.  It answers a different
+                            # question -- "what has this outfall been doing
+                            # lately", not "what is it doing now" -- so the
+                            # recency guard does not apply to it.  14 days is
+                            # the last resort, and it replaces the hardcoded
+                            # Q_PB / dye_PB, which were set in May 2025 and
+                            # have not moved since: over the year to 2026-12-07
+                            # the true 30-day mean ran from 0.78 to 1.82 m3/s
+                            # and its dye from 0.044 to 0.514, so -1.5 at 0.39
+                            # is not a bad fallback so much as one arbitrary
+                            # point in a range that moves by 12x.  Shortest
+                            # first, because 7 days tracks a regime change that
+                            # 14 has already smoothed away: on 2026-12-07 the
+                            # 7-day dye was 0.643 against an actual 0.668,
+                            # while the 14-day read 0.392.
+PB_BG_MIN_DAYS     = 3.0    # valid data a background window must hold, per
+                            # gauge.  Deliberately low and absolute, not a
+                            # fraction: a gauge dark for eleven of fourteen
+                            # days should still give a background mean rather
+                            # than drop through to a constant from last year.
+PB_BG_MAX_STALE_DAYS = 7.0  # a background mean need not be current, so the
+                            # record may end this far before the forecast
+                            # start -- against PB_MAX_STALE_DAYS for a nowcast.
+PB_MIN_HOURS       = 12.0   # valid data a window must hold, per gauge.  Half a
+                            # day of 15 min samples is a solid mean; the test
+                            # is absolute so a longer window is not rewarded
+                            # merely for being longer.
+PB_MAX_END_GAP_H   = 6.0    # the newest valid sample must be this close to the
+                            # window's end.  This is what keeps the mean about
+                            # NOW: data may be missing from the middle or the
+                            # leading edge, but not from the end.
 PB_MGD_PER_CMS     = 22.824465
 
 
@@ -1864,13 +1917,25 @@ def _pb_load_series(force=False):
     sab_raw = _pb_read_ibwc(sab_csv)
     pb_raw  = _pb_read_ibwc(pb_csv)
 
-    sab = sab_raw.mask(_pb_zero_run_lengths(sab_raw) >= PB_ZERO_RUN)
+    # Masking long SAB zero-runs is right, and the 2026-12 bypass is the
+    # evidence.  A real bypass does NOT zero this gauge: on 12-01 and 12-02 the
+    # plant influent fell from 0.47 to 0.047 m3/s while the channel rose to
+    # 0.97, with not one exact zero between them, and SAB + PB held at 1.0-1.2x
+    # its two-week baseline -- flow moved, it did not vanish.  The zero-runs
+    # only begin on 12-03, and through every one of them SAB + PB collapses to
+    # 0.10-0.31x baseline.  Sewage generation does not fall 90% for sixteen
+    # hours, so those zeros are the telemetry dropping out and masking them is
+    # correct.  What was missing is saying so: a window thinned by dropout used
+    # to be reported as simply too thin, which reads like a quiet gauge rather
+    # than a broken one.  The mask is carried through for that.
+    dropout = _pb_zero_run_lengths(sab_raw) >= PB_ZERO_RUN
+    sab = sab_raw.mask(dropout)
     pb  = pb_raw.copy()
 
     meta = {'sab_mtime': sab_mtime, 'pb_mtime': pb_mtime,
             'sab_last': sab_raw.index.max(), 'pb_last': pb_raw.index.max(),
-            'sab_dropout_frac': float((_pb_zero_run_lengths(sab_raw)
-                                       >= PB_ZERO_RUN).mean())}
+            'sab_dropout': dropout,
+            'sab_dropout_frac': float(dropout.mean())}
     return sab, pb, meta
 
 
@@ -1903,17 +1968,33 @@ def pb_trailing_means(yyyymmddhh, min_coverage=None, force=False):
     t_end = t_req if last >= t_req else last
     stale_h = max(0.0, (t_req - t_end).total_seconds() / 3600.0)
 
-    means, cover = {}, {}
+    means, cover, validh, endgap, drop_h = {}, {}, {}, {}, {}
+    windows = tuple(PB_WINDOW_DAYS) + tuple(PB_BG_WINDOW_DAYS)
     for name, s in series.items():
         dt = s.index.to_series().diff().median()      # nominal interval, 15 min
-        for nd in (1, 2, 7):
+        for nd in windows:
             w = s[(s.index > t_end - pd.Timedelta(days=nd)) & (s.index <= t_end)]
+            v = w.dropna()
             means[name, nd] = float(w.mean()) if w.notna().any() else float('nan')
             cover[name, nd] = float(w.notna().sum() * dt / pd.Timedelta(days=nd))
+            # how much real data the window holds, and how close the newest of
+            # it sits to the window's end.  These, not the fraction, are what
+            # say whether the mean describes the present.
+            validh[name, nd] = float(len(v) * dt / pd.Timedelta(hours=1))
+            if name == 'Q_PB_tot':
+                dmask = meta['sab_dropout']
+                dw = dmask[(dmask.index > t_end - pd.Timedelta(days=nd))
+                           & (dmask.index <= t_end)]
+                drop_h[nd] = float(int(dw.sum()) * dt / pd.Timedelta(hours=1))
+            endgap[name, nd] = (float('inf') if v.empty else
+                                float((t_end - v.index.max())
+                                      / pd.Timedelta(hours=1)))
 
     prov = {'t_requested': t_req, 't_end': t_end, 'stale_hours': stale_h,
             'last_sample_sab': meta['sab_last'], 'last_sample_pb': meta['pb_last'],
             'coverage': cover, 'min_coverage': min_coverage,
+            'valid_hours': validh, 'end_gap_h': endgap, 'windows': windows,
+            'sab_dropout_hours': drop_h,
             'sab_mtime': meta['sab_mtime'], 'pb_mtime': meta['pb_mtime'],
             'sab_dropout_frac': meta['sab_dropout_frac']}
     return means, prov
@@ -1937,13 +2018,33 @@ def set_dynamic_PB(PFM):
     reading is negated here.  Getting this wrong turns Punta Bandera into an
     intake, which is why it is asserted below rather than trusted.
 
-    Policy, as agreed:
-      - record ends more than PB_MAX_STALE_DAYS before the forecast start
-            -> static values
-      - 1-day window thinner than min_coverage, 2-day window good
-            -> 2-day mean, said plainly in the log
-      - both too thin, or either mean NaN or unphysical
-            -> static values
+    Formulation.  The gauges measure parallel paths, so the discharge into
+    the ocean is the sum and the dye is the raw fraction of that sum:
+
+        Q_PB   = -(q_sab + q_ww)
+        dye_PB =   q_ww / (q_sab + q_ww)
+
+    Policy, in tiers:
+      1. NOWCAST -- record no more than PB_MAX_STALE_DAYS old, and the
+         SHORTEST window in PB_WINDOW_DAYS holding, on BOTH gauges, at least
+         PB_MIN_HOURS of valid data whose newest sample is within
+         PB_MAX_END_GAP_H of the window's end.  Anything but the 1-day window
+         is said plainly in the log.
+      2. BACKGROUND -- no nowcast available, record no more than
+         PB_BG_MAX_STALE_DAYS old, and the shortest window in
+         PB_BG_WINDOW_DAYS holding PB_BG_MIN_DAYS of data per gauge.  The
+         recency guard does not apply: this tier answers what the outfall has
+         been doing lately, and says so in the log.
+      3. the static input .py values, only when even the longest background
+         window has nothing in it.  This is the floor, not a working fallback;
+         with tier 2 in place it is effectively unreachable.
+      Either mean NaN, negative, or summing to zero also falls to the static
+      values, whichever tier produced it.
+
+    The gate is absolute hours, not a fraction of the window: see
+    PB_MIN_COVERAGE for why the fraction was the wrong test.  Gaps in the
+    middle or at the leading edge are tolerated; a gap at the END is not,
+    since that is what would make the mean describe the past.
     """
     q_static   = PFM.get('Q_PB')
     dye_static = PFM.get('dye_PB')
@@ -1966,55 +2067,162 @@ def set_dynamic_PB(PFM):
         return keep_static('could not read the gauges (%s: %s)'
                            % (type(e).__name__, e))
 
-    if prov['stale_hours'] > PB_MAX_STALE_DAYS * 24.0:
+    if prov['stale_hours'] > PB_BG_MAX_STALE_DAYS * 24.0:
         return keep_static('the record stops %.1f h before the forecast start '
-                           '%s, more than the %.1f h allowed'
+                           '%s, more than the %.1f h a background mean allows'
                            % (prov['stale_hours'], yyyymmddhh,
-                              PB_MAX_STALE_DAYS * 24.0))
+                              PB_BG_MAX_STALE_DAYS * 24.0))
+    # Stale enough to rule out a nowcast, but not a background mean.
+    nowcast_ok = prov['stale_hours'] <= PB_MAX_STALE_DAYS * 24.0
 
-    # which trailing window: 1 day normally, 2 days when 1 is too thin
-    nd = 1
-    cov1 = min(prov['coverage']['Q_PB_tot', 1], prov['coverage']['Q_PB_WW', 1])
-    if cov1 < prov['min_coverage']:
-        cov2 = min(prov['coverage']['Q_PB_tot', 2], prov['coverage']['Q_PB_WW', 2])
-        if cov2 < prov['min_coverage']:
-            return keep_static('the 1-day window is only %.0f%% covered and the '
-                               '2-day only %.0f%%, both under %.0f%%'
-                               % (100 * cov1, 100 * cov2,
-                                  100 * prov['min_coverage']))
-        nd = 2
-        print('    NOTE  the 1-day window is only %.0f%% covered; using the '
-              '2-day mean instead' % (100 * cov1))
+    # Which trailing window: the SHORTEST that holds enough recent data on
+    # both gauges.  Shortest, because widening trades a description of now for
+    # an average over a regime change -- during the 2026-12 bypass the 7-day
+    # mean was the only one passing the old 80% fraction test and was also the
+    # least like the state the forecast starts from.
+    # Two tiers.  A NOWCAST is the shortest window in PB_WINDOW_DAYS holding
+    # enough recent data on both gauges -- what the outfall is doing now.  If
+    # none qualifies we fall to a BACKGROUND mean over PB_BG_WINDOW_DAYS, which
+    # drops the recency guard because it is no longer claiming to be current.
+    # The static input.py values are the floor under that, and with the
+    # background tier in place they are effectively unreachable: simulated over
+    # the 180 days to 2026-12-07 the nowcast served 179 days, the background
+    # one, and the constants none.
+    nd, tier, why = None, None, []
+    if nowcast_ok:
+        for cand in PB_WINDOW_DAYS:
+            bad = []
+            for nm, lbl in (('Q_PB_tot', 'SAB'), ('Q_PB_WW', 'PB')):
+                vh, eg = prov['valid_hours'][nm, cand], prov['end_gap_h'][nm, cand]
+                if vh < PB_MIN_HOURS:
+                    bad.append('%s holds %.1f h of the %.1f h needed'
+                               % (lbl, vh, PB_MIN_HOURS))
+                elif eg > PB_MAX_END_GAP_H:
+                    bad.append('%s stops %.1f h before the window end, over the '
+                               '%.1f h allowed' % (lbl, eg, PB_MAX_END_GAP_H))
+            if not bad:
+                nd, tier = cand, 'nowcast'
+                break
+            why.append('%d-day: %s' % (cand, '; '.join(bad)))
+    else:
+        why.append('the record stops %.1f h back, too stale to nowcast'
+                   % prov['stale_hours'])
 
-    q_tot = means['Q_PB_tot', nd]
-    q_ww  = means['Q_PB_WW',  nd]
-    if not np.isfinite(q_tot) or not np.isfinite(q_ww):
-        return keep_static('the %d-day mean is NaN (tot=%s, ww=%s)'
-                           % (nd, q_tot, q_ww))
-    if q_tot <= 0.0:
-        return keep_static('the %d-day mean total flow is %.4f m3/s, not positive'
-                           % (nd, q_tot))
+    if nd is None:
+        for cand in PB_BG_WINDOW_DAYS:
+            if min(prov['valid_hours']['Q_PB_tot', cand],
+                   prov['valid_hours']['Q_PB_WW', cand]) >= PB_BG_MIN_DAYS * 24.0:
+                nd, tier = cand, 'background'
+                break
 
-    dye = q_ww / q_tot
-    if dye < 0.0 or dye > 1.0:
-        # the two gauges are independent, so PB can briefly read above SAB --
-        # a raw FRACTION above 1 is still impossible, so clamp and be loud.
-        print('    WARNING  Q_PB_WW/Q_PB_tot = %.4f, outside [0,1]; clamped. '
-              'The two gauges disagree -- worth a look.' % dye)
-        dye = float(min(max(dye, 0.0), 1.0))
+    if nd is None:
+        longest = PB_BG_WINDOW_DAYS[-1]
+        dh = prov['sab_dropout_hours'].get(longest, 0.0)
+        cause = ('; SAB telemetry was out for %.1f h of the last %d days, which '
+                 'is what thinned it' % (dh, longest)) if dh > 0 else ''
+        return keep_static('no window holds enough data, not even the %d-day '
+                           'background -- ' % longest + '. '.join(why) + cause)
+
+    if tier == 'background':
+        # The end-gap test does not depend on window length, so when it is what
+        # fails it fails identically for every window.  Say it once.
+        seen, terse = set(), []
+        for w in why:
+            txt = w.split(': ', 1)[-1]
+            if txt not in seen:
+                seen.add(txt)
+                terse.append(txt)
+        print('    NOTE  no window can nowcast: %s.' % '; '.join(terse))
+        print('          Falling back to the %d-day BACKGROUND mean -- what this '
+              'outfall has been' % nd)
+        print('          doing lately, not what it is doing now.  This replaces '
+              'the static values.')
+    elif nd != PB_WINDOW_DAYS[0]:
+        print('    NOTE  the %d-day window was too thin (%s); using the %d-day mean'
+              % (PB_WINDOW_DAYS[0], why[0].split(': ', 1)[1], nd))
+
+    # The two gauges measure PARALLEL paths (see the module header), so the
+    # discharge at Punta Bandera is their SUM and the dye is the raw fraction
+    # of that sum:
+    #
+    #     q_ocean = q_sab + q_ww        plant effluent + raw channel
+    #     dye     = q_ww / q_ocean      bounded in [0,1] by construction
+    #
+    # This supersedes q_ocean = q_sab with dye = q_ww / q_sab, which assumed
+    # the channel was a SUBSET of the influent.  It is not.  Over the 20 days
+    # to 2026-12-07 the two gauges correlate at -0.53, and during the bypass
+    # that began 2026-12-01 the channel read up to 20x the influent -- which a
+    # subset cannot do.  The old ratio then went above 1 and was clamped to a
+    # dye of 1.0 while q_sab had collapsed, so 2026-12-04 forced ROMS with
+    # 0.0383 m3/s at dye 1.0 (0.038 of dye mass against the static 0.585, 15x
+    # too little) and logged it as a success.  Clamping an impossible ratio
+    # hid the one fact that mattered: the formula's own assumption had failed.
+    #
+    # The new ratio cannot leave [0,1], so there is nothing to clamp, and it
+    # agrees with the old one to a few percent whenever the plant runs
+    # normally and q_ww << q_sab (2026-11-29: 0.134 against 0.155).
+    q_sab = means['Q_PB_tot', nd]        # SAB-Pre influent -> treated effluent
+    q_ww  = means['Q_PB_WW',  nd]        # beach channel, raw
+    if not np.isfinite(q_sab) or not np.isfinite(q_ww):
+        return keep_static('the %d-day mean is NaN (sab=%s, ww=%s)'
+                           % (nd, q_sab, q_ww))
+    # A negative mean is a broken gauge, not reversed flow -- neither path can
+    # run backwards.  Reject rather than clip to zero, which would quietly
+    # bias the sum and could push the ratio outside [0,1].
+    if q_sab < 0.0 or q_ww < 0.0:
+        return keep_static('a %d-day mean is negative (sab=%.4f m3/s, '
+                           'ww=%.4f m3/s); neither gauge can read below zero'
+                           % (nd, q_sab, q_ww))
+
+    q_ocean = q_sab + q_ww
+    if q_ocean <= 0.0:
+        return keep_static('the %d-day total discharge is %.4f m3/s, '
+                           'not positive' % (nd, q_ocean))
+
+    dye = q_ww / q_ocean
+    # The two tests above make this unreachable -- both terms are finite and
+    # non-negative and the sum is positive, and IEEE addition of a positive to
+    # q_ww never rounds below q_ww, so the ratio cannot exceed 1.  It is a
+    # tripwire rather than a clamp: a value outside [0,1] here would mean the
+    # reasoning above is wrong, and the forecast should not quietly run on it.
+    # Still NOT an assert.  This function's contract is that it never raises,
+    # because a gauge problem must not cost a forecast, and an assert would
+    # also vanish under python -O.  So it falls back like every other failure.
+    if not (0.0 <= dye <= 1.0):
+        return keep_static('dye came out %r, outside [0,1], from sab=%.6f '
+                           'ww=%.6f -- this should be impossible; the gauges '
+                           'or the arithmetic need a look' % (dye, q_sab, q_ww))
 
     import datetime as _dt
     win0 = prov['t_end'] - _dt.timedelta(days=nd)
-    print('    window   %s .. %s UTC   (%d-day trailing mean)'
+    print('    window   %s .. %s UTC   (%d-day trailing mean, %s)'
           % (win0.strftime('%Y-%m-%d %H:%M'),
-             prov['t_end'].strftime('%Y-%m-%d %H:%M'), nd))
-    print('    Q_PB_tot ' + _pb_fmt_q(q_tot) + '   coverage %3.0f%%'
-          % (100 * prov['coverage']['Q_PB_tot', nd]))
-    print('    Q_PB_WW  ' + _pb_fmt_q(q_ww) + '   coverage %3.0f%%'
-          % (100 * prov['coverage']['Q_PB_WW', nd]))
+             prov['t_end'].strftime('%Y-%m-%d %H:%M'), nd, tier))
+    print('    SAB influent ' + _pb_fmt_q(q_sab)
+          + '   %5.1f h of data, newest %.1f h before the end (%3.0f%%)'
+          % (prov['valid_hours']['Q_PB_tot', nd],
+             prov['end_gap_h']['Q_PB_tot', nd],
+             100 * prov['coverage']['Q_PB_tot', nd]))
+    print('    PB  channel  ' + _pb_fmt_q(q_ww)
+          + '   %5.1f h of data, newest %.1f h before the end (%3.0f%%)'
+          % (prov['valid_hours']['Q_PB_WW', nd],
+             prov['end_gap_h']['Q_PB_WW', nd],
+             100 * prov['coverage']['Q_PB_WW', nd]))
+    print('    total        ' + _pb_fmt_q(q_ocean) + '   (influent + channel)')
+    if prov['sab_dropout_hours'].get(nd, 0.0) > 0:
+        print('    NOTE  SAB telemetry was out for %.1f h of this window; those '
+              'samples are excluded,' % prov['sab_dropout_hours'][nd])
+        print('          not read as zero flow.')
+    if q_ww > q_sab:
+        # Worth saying out loud: the channel outrunning the influent is the
+        # plant being bypassed, which is exactly the state the old nested
+        # formula could not represent.
+        print('    NOTE  the channel is carrying more than the plant influent'
+              ' -- the plant is being bypassed,')
+        print('          so most of this discharge is raw.')
     print('    -> PFM[\'Q_PB\']   = %.4f m3/s   (negative = into the domain)'
-          % (-q_tot))
-    print('    -> PFM[\'dye_PB\'] = %.4f        (= Q_PB_WW / Q_PB_tot)' % dye)
+          % (-q_ocean))
+    print('    -> PFM[\'dye_PB\'] = %.4f        (= channel / total)' % dye)
     print('    was static        Q_PB %s, dye_PB %s' % (q_static, dye_static))
     print('    record ends %s UTC (%.1f h before the forecast start)'
           % (prov['t_end'].strftime('%Y-%m-%d %H:%M'), prov['stale_hours']))
@@ -2022,6 +2230,6 @@ def set_dynamic_PB(PFM):
           % (_dt.datetime.fromtimestamp(prov['sab_mtime']).strftime('%Y-%m-%d %H:%M'),
              _dt.datetime.fromtimestamp(prov['pb_mtime']).strftime('%Y-%m-%d %H:%M')))
 
-    PFM['Q_PB']   = -float(q_tot)
+    PFM['Q_PB']   = -float(q_ocean)
     PFM['dye_PB'] = float(dye)
     return True

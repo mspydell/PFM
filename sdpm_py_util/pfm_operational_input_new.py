@@ -87,10 +87,12 @@ def create_model_info_dict():
     PFM['dye_PB'] = 0.39 # fraction of Q_PB that is raw WW
     # Set the two above from the IBWC gauges at Punta Bandera instead of using
     # the fixed values, via rivfuns.set_dynamic_PB in mk_lv4_river_nc.  The two
-    # values above stay as the fallback: they are used whenever the gauge record
-    # stops more than PB_MAX_STALE_DAYS before the forecast start (24 h), or
-    # the trailing window is too sparse to average, or the portal cannot be
-    # reached at all.
+    # values above are now only the floor: set_dynamic_PB falls first to a
+    # nowcast (PB_WINDOW_DAYS), then to a background mean over the last 7 or 14
+    # days (PB_BG_WINDOW_DAYS), and reaches these two numbers only when even
+    # the 14-day window is empty, or the record is over PB_BG_MAX_STALE_DAYS
+    # old, or the portal cannot be reached and nothing is cached.  Simulated
+    # over the 180 days to 2026-12-07 that never happened.
     PFM['dynamic_PB_values'] = True
     # this is where PFM saves atm forcing and river discharge to at end of PFM simulation
     PFM['archive_dir'] = '/dataSIO/PFM_Simulations/Archive/Forcing/'

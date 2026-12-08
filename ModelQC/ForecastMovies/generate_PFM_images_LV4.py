@@ -5,7 +5,7 @@ vectors, and Hwave with wave-direction arrows.
 The LV4 counterpart of sdpm_py_util/generate_PFM_images_LV123.py: it only makes the images (the
 movies are made elsewhere, make_movies.sh). Same file names as before, so make_movies.sh and
 copy_forecast_to_dataSIO.sh need no change:
-    <out>/his_<var>_LV4_<YYYYMMDDHHMM of the run>_<hhh>hr.png     var = dye_01, dye_02, tempuv, Hwave
+    <out>/his_<var>_LV4_<YYYYMMDDHH of the run>_<hhh>hr.png     var = dye_01, dye_02, tempuv, Hwave
 one every --every hours (default 2) from hour 0 to the end of the run.
 
 - Maps are in lon/lat with the true aspect ratio (1 km is the same length east-west and north-south).
@@ -112,6 +112,12 @@ class Boxes:
         self.cells = np.bincount(self.box, minlength=self.n)            # rho points per box (wet or not)
         self.lon = self.lon0 + (np.arange(ni) + 0.5) * self.dlon
         self.lat = self.lat0 + (np.arange(nj) + 0.5) * self.dlat
+        # nearest rho point to each box centre (flat index), distances in km
+        from scipy.spatial import cKDTree
+        kl = km_lon(lat0)
+        X, Y = np.meshgrid(self.lon, self.lat)
+        _, self.centre = cKDTree(np.column_stack([lon.ravel() * kl, lat.ravel() * KM_LAT])).query(
+            np.column_stack([X.ravel() * kl, Y.ravel() * KM_LAT]))
 
     def mean(self, f, wet):
         """Box means of f over the wet cells; NaN where under half of the box's cells are wet."""
@@ -386,6 +392,10 @@ def panel(ax, var, G, wet, f, cmap, norm, P, xlim, ylim, tick, zoom, key=(0.92, 
         with np.errstate(invalid="ignore", divide="ignore"):
             um, vm = um / r, vm / r
             small = Bw.mean(f, wet) < WAVE_MIN_HS
+            # also none where the box centre (the arrow's position) is land, dry or calm: boxes that straddle
+            # the coast, the TJ estuary or the bay mouth get their mean from the ocean cells beside it
+            hc = np.where(wet.ravel()[Bw.centre], f.ravel()[Bw.centre], np.nan).reshape(Bw.shape)
+            small |= ~(hc >= WAVE_MIN_HS)
         um[small] = vm[small] = np.nan
         X, Y = np.meshgrid(Bw.lon, Bw.lat)
         k = inside(X, Y)
@@ -492,7 +502,7 @@ def frame(job):
         cb.set_ticks(tk[(tk >= levels[0] - 1e-9) & (tk <= levels[-1] + 1e-9)])
     cb.ax.xaxis.set_major_formatter(lambda x, _: f"{x:.1f}")      # one decimal on every colour bar
     cb.ax.tick_params(labelsize=FS_TICK)
-    name = os.path.join(out, f"his_{var}_LV4_{run:%Y%m%d%H%M}_{hour:03d}hr.png")
+    name = os.path.join(out, f"his_{var}_LV4_{run:%Y%m%d%H}_{hour:03d}hr.png")
     fig.savefig(name, dpi=DPI)
     plt.close(fig)
     return name
@@ -508,7 +518,7 @@ def main():
     p.add_argument("--every", type=int, default=2, help="hours between images (default 2)")
     p.add_argument("--hours", type=int, nargs="+", help="only these forecast hours")
     p.add_argument("--dx", type=float, default=1.0, help="current-vector box size, km (default 1)")
-    p.add_argument("--dxw", type=float, default=1.5, help="wave-direction arrow box size, km (default 1.5)")
+    p.add_argument("--dxw", type=float, default=1.0, help="wave-direction arrow box size, km (default 1)")
     p.add_argument("--szdx", type=float, default=1.0,
                    help="surfzone-current spacing along the coast, km (default 1; 0: no surfzone arrows)")
     p.add_argument("--zooms", action="store_true",
