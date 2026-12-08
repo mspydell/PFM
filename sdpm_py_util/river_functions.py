@@ -1753,7 +1753,30 @@ PB_MAX_STALE_DAYS  = 1.0    # how far the record may end BEFORE the forecast sta
                             # PB_MIN_COVERAGE below is the real quality guard.
 PB_ZERO_RUN        = 8      # samples (2 h at 15 min).  A SAB zero-run at least
                             # this long is a telemetry dropout, not real zero flow.
-PB_MIN_COVERAGE    = 0.8    # below this the 1-day window is too thin to trust
+PB_MIN_COVERAGE    = 0.8    # legacy fraction, reported in the log but no longer
+                            # the gate.  See PB_MIN_HOURS: a FRACTION of the
+                            # window is the wrong test, because it rejects a
+                            # short window holding plenty of recent data while
+                            # accepting a long one that averages across a
+                            # regime change.  On 2026-12-08 the 1-day window
+                            # held 16.5 contiguous hours of SAB ending at
+                            # t_end -- a sound estimate of the current state --
+                            # and was rejected at 69%, while the only window
+                            # that reached 80% was the 7-day, which smeared the
+                            # 12-01 bypass together with the week before it.
+PB_WINDOW_DAYS     = (1, 2, 3)   # the ladder, shortest first.  Not 7: widening
+                            # only ever dilutes the present with the past, so
+                            # past 3 days a "mean" stops describing the state
+                            # the forecast starts from.
+PB_DIAG_DAYS       = 7      # computed for the log only, never selected
+PB_MIN_HOURS       = 12.0   # valid data a window must hold, per gauge.  Half a
+                            # day of 15 min samples is a solid mean; the test
+                            # is absolute so a longer window is not rewarded
+                            # merely for being longer.
+PB_MAX_END_GAP_H   = 6.0    # the newest valid sample must be this close to the
+                            # window's end.  This is what keeps the mean about
+                            # NOW: data may be missing from the middle or the
+                            # leading edge, but not from the end.
 PB_MGD_PER_CMS     = 22.824465
 
 
@@ -1871,13 +1894,25 @@ def _pb_load_series(force=False):
     sab_raw = _pb_read_ibwc(sab_csv)
     pb_raw  = _pb_read_ibwc(pb_csv)
 
-    sab = sab_raw.mask(_pb_zero_run_lengths(sab_raw) >= PB_ZERO_RUN)
+    # Masking long SAB zero-runs is right, and the 2026-12 bypass is the
+    # evidence.  A real bypass does NOT zero this gauge: on 12-01 and 12-02 the
+    # plant influent fell from 0.47 to 0.047 m3/s while the channel rose to
+    # 0.97, with not one exact zero between them, and SAB + PB held at 1.0-1.2x
+    # its two-week baseline -- flow moved, it did not vanish.  The zero-runs
+    # only begin on 12-03, and through every one of them SAB + PB collapses to
+    # 0.10-0.31x baseline.  Sewage generation does not fall 90% for sixteen
+    # hours, so those zeros are the telemetry dropping out and masking them is
+    # correct.  What was missing is saying so: a window thinned by dropout used
+    # to be reported as simply too thin, which reads like a quiet gauge rather
+    # than a broken one.  The mask is carried through for that.
+    dropout = _pb_zero_run_lengths(sab_raw) >= PB_ZERO_RUN
+    sab = sab_raw.mask(dropout)
     pb  = pb_raw.copy()
 
     meta = {'sab_mtime': sab_mtime, 'pb_mtime': pb_mtime,
             'sab_last': sab_raw.index.max(), 'pb_last': pb_raw.index.max(),
-            'sab_dropout_frac': float((_pb_zero_run_lengths(sab_raw)
-                                       >= PB_ZERO_RUN).mean())}
+            'sab_dropout': dropout,
+            'sab_dropout_frac': float(dropout.mean())}
     return sab, pb, meta
 
 
@@ -1910,17 +1945,33 @@ def pb_trailing_means(yyyymmddhh, min_coverage=None, force=False):
     t_end = t_req if last >= t_req else last
     stale_h = max(0.0, (t_req - t_end).total_seconds() / 3600.0)
 
-    means, cover = {}, {}
+    means, cover, validh, endgap, drop_h = {}, {}, {}, {}, {}
+    windows = tuple(PB_WINDOW_DAYS) + (PB_DIAG_DAYS,)
     for name, s in series.items():
         dt = s.index.to_series().diff().median()      # nominal interval, 15 min
-        for nd in (1, 2, 7):
+        for nd in windows:
             w = s[(s.index > t_end - pd.Timedelta(days=nd)) & (s.index <= t_end)]
+            v = w.dropna()
             means[name, nd] = float(w.mean()) if w.notna().any() else float('nan')
             cover[name, nd] = float(w.notna().sum() * dt / pd.Timedelta(days=nd))
+            # how much real data the window holds, and how close the newest of
+            # it sits to the window's end.  These, not the fraction, are what
+            # say whether the mean describes the present.
+            validh[name, nd] = float(len(v) * dt / pd.Timedelta(hours=1))
+            if name == 'Q_PB_tot':
+                dmask = meta['sab_dropout']
+                dw = dmask[(dmask.index > t_end - pd.Timedelta(days=nd))
+                           & (dmask.index <= t_end)]
+                drop_h[nd] = float(int(dw.sum()) * dt / pd.Timedelta(hours=1))
+            endgap[name, nd] = (float('inf') if v.empty else
+                                float((t_end - v.index.max())
+                                      / pd.Timedelta(hours=1)))
 
     prov = {'t_requested': t_req, 't_end': t_end, 'stale_hours': stale_h,
             'last_sample_sab': meta['sab_last'], 'last_sample_pb': meta['pb_last'],
             'coverage': cover, 'min_coverage': min_coverage,
+            'valid_hours': validh, 'end_gap_h': endgap, 'windows': windows,
+            'sab_dropout_hours': drop_h,
             'sab_mtime': meta['sab_mtime'], 'pb_mtime': meta['pb_mtime'],
             'sab_dropout_frac': meta['sab_dropout_frac']}
     return means, prov
@@ -1950,13 +2001,20 @@ def set_dynamic_PB(PFM):
         Q_PB   = -(q_sab + q_ww)
         dye_PB =   q_ww / (q_sab + q_ww)
 
-    Policy, as agreed:
+    Policy:
       - record ends more than PB_MAX_STALE_DAYS before the forecast start
             -> static values
-      - 1-day window thinner than min_coverage, 2-day window good
-            -> 2-day mean, said plainly in the log
-      - both too thin, or either mean NaN or unphysical
+      - otherwise the SHORTEST window in PB_WINDOW_DAYS holding, on BOTH
+        gauges, at least PB_MIN_HOURS of valid data whose newest sample is
+        within PB_MAX_END_GAP_H of the window's end
+            -> that mean; anything but the 1-day is said plainly in the log
+      - no window qualifying, or either mean NaN, negative or summing to zero
             -> static values
+
+    The gate is absolute hours, not a fraction of the window: see
+    PB_MIN_COVERAGE for why the fraction was the wrong test.  Gaps in the
+    middle or at the leading edge are tolerated; a gap at the END is not,
+    since that is what would make the mean describe the past.
     """
     q_static   = PFM.get('Q_PB')
     dye_static = PFM.get('dye_PB')
@@ -1985,19 +2043,35 @@ def set_dynamic_PB(PFM):
                            % (prov['stale_hours'], yyyymmddhh,
                               PB_MAX_STALE_DAYS * 24.0))
 
-    # which trailing window: 1 day normally, 2 days when 1 is too thin
-    nd = 1
-    cov1 = min(prov['coverage']['Q_PB_tot', 1], prov['coverage']['Q_PB_WW', 1])
-    if cov1 < prov['min_coverage']:
-        cov2 = min(prov['coverage']['Q_PB_tot', 2], prov['coverage']['Q_PB_WW', 2])
-        if cov2 < prov['min_coverage']:
-            return keep_static('the 1-day window is only %.0f%% covered and the '
-                               '2-day only %.0f%%, both under %.0f%%'
-                               % (100 * cov1, 100 * cov2,
-                                  100 * prov['min_coverage']))
-        nd = 2
-        print('    NOTE  the 1-day window is only %.0f%% covered; using the '
-              '2-day mean instead' % (100 * cov1))
+    # Which trailing window: the SHORTEST that holds enough recent data on
+    # both gauges.  Shortest, because widening trades a description of now for
+    # an average over a regime change -- during the 2026-12 bypass the 7-day
+    # mean was the only one passing the old 80% fraction test and was also the
+    # least like the state the forecast starts from.
+    nd, why = None, []
+    for cand in PB_WINDOW_DAYS:
+        bad = []
+        for nm, lbl in (('Q_PB_tot', 'SAB'), ('Q_PB_WW', 'PB')):
+            vh, eg = prov['valid_hours'][nm, cand], prov['end_gap_h'][nm, cand]
+            if vh < PB_MIN_HOURS:
+                bad.append('%s holds %.1f h of the %.1f h needed' % (lbl, vh, PB_MIN_HOURS))
+            elif eg > PB_MAX_END_GAP_H:
+                bad.append('%s stops %.1f h before the window end, over the %.1f h allowed'
+                           % (lbl, eg, PB_MAX_END_GAP_H))
+        if not bad:
+            nd = cand
+            break
+        why.append('%d-day: %s' % (cand, '; '.join(bad)))
+    if nd is None:
+        longest = PB_WINDOW_DAYS[-1]
+        dh = prov['sab_dropout_hours'].get(longest, 0.0)
+        cause = ('; SAB telemetry was out for %.1f h of the last %d days, which '
+                 'is what thinned it' % (dh, longest)) if dh > 0 else ''
+        return keep_static('no window holds enough recent data -- '
+                           + '. '.join(why) + cause)
+    if nd != PB_WINDOW_DAYS[0]:
+        print('    NOTE  the %d-day window was too thin (%s); using the %d-day mean'
+              % (PB_WINDOW_DAYS[0], why[0].split(': ', 1)[1], nd))
 
     # The two gauges measure PARALLEL paths (see the module header), so the
     # discharge at Punta Bandera is their SUM and the dye is the raw fraction
@@ -2046,11 +2120,21 @@ def set_dynamic_PB(PFM):
     print('    window   %s .. %s UTC   (%d-day trailing mean)'
           % (win0.strftime('%Y-%m-%d %H:%M'),
              prov['t_end'].strftime('%Y-%m-%d %H:%M'), nd))
-    print('    SAB influent ' + _pb_fmt_q(q_sab) + '   coverage %3.0f%%'
-          % (100 * prov['coverage']['Q_PB_tot', nd]))
-    print('    PB  channel  ' + _pb_fmt_q(q_ww) + '   coverage %3.0f%%'
-          % (100 * prov['coverage']['Q_PB_WW', nd]))
+    print('    SAB influent ' + _pb_fmt_q(q_sab)
+          + '   %5.1f h of data, newest %.1f h before the end (%3.0f%%)'
+          % (prov['valid_hours']['Q_PB_tot', nd],
+             prov['end_gap_h']['Q_PB_tot', nd],
+             100 * prov['coverage']['Q_PB_tot', nd]))
+    print('    PB  channel  ' + _pb_fmt_q(q_ww)
+          + '   %5.1f h of data, newest %.1f h before the end (%3.0f%%)'
+          % (prov['valid_hours']['Q_PB_WW', nd],
+             prov['end_gap_h']['Q_PB_WW', nd],
+             100 * prov['coverage']['Q_PB_WW', nd]))
     print('    total        ' + _pb_fmt_q(q_ocean) + '   (influent + channel)')
+    if prov['sab_dropout_hours'].get(nd, 0.0) > 0:
+        print('    NOTE  SAB telemetry was out for %.1f h of this window; those '
+              'samples are excluded,' % prov['sab_dropout_hours'][nd])
+        print('          not read as zero flow.')
     if q_ww > q_sab:
         # Worth saying out loud: the channel outrunning the influent is the
         # plant being bypassed, which is exactly the state the old nested
