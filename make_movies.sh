@@ -17,14 +17,14 @@ fname1=LV1_tempuv_${dateZ}0600Z.mp4
 
 #/usr/bin/ffmpeg -loglevel quiet -y -r 10 -c:v libx264 -profile:v high -level 4.0 -c:a aac -movflags +faststart  -pattern_type glob -i 'his_dye_02_LV4*.png'  ${ddname} 
 
-/usr/bin/ffmpeg -loglevel quiet  -pattern_type glob -i '/dataSIO/PFM_Simulations/Plots/his_Hwave_LV4*.png'  -y -r 8 -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${wname}
-/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -i '/dataSIO/PFM_Simulations/Plots/his_dye_02_LV4*.png'  -y -r 8 -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${ddname}
-/usr/bin/ffmpeg -loglevel quiet  -pattern_type glob -i '/dataSIO/PFM_Simulations/Plots/his_dye_01_LV4*.png'  -y -r 8 -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${dname}
-/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -i '/dataSIO/PFM_Simulations/Plots/his_tempuv_LV4*.png'  -y -r 8 -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${fname4}
+/usr/bin/ffmpeg -loglevel quiet  -pattern_type glob -framerate 8 -i '/dataSIO/PFM_Simulations/Plots/his_Hwave_LV4*.png'  -y  -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${wname}
+/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -framerate 8 -i '/dataSIO/PFM_Simulations/Plots/his_dye_02_LV4*.png'  -y  -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${ddname}
+/usr/bin/ffmpeg -loglevel quiet  -pattern_type glob -framerate 8 -i '/dataSIO/PFM_Simulations/Plots/his_dye_01_LV4*.png'  -y  -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${dname}
+/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -framerate 8 -i '/dataSIO/PFM_Simulations/Plots/his_tempuv_LV4*.png'  -y  -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${fname4}
 
-/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -i '/dataSIO/PFM_Simulations/Plots/his_tempuv_LV1*.png'  -y -r 8 -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${fname1}
-/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -i '/dataSIO/PFM_Simulations/Plots/his_tempuv_LV2*.png'  -y -r 8 -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${fname2}
-/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -i '/dataSIO/PFM_Simulations/Plots/his_tempuv_LV3*.png'  -y -r 8 -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${fname3}
+/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -framerate 8 -i '/dataSIO/PFM_Simulations/Plots/his_tempuv_LV1*.png'  -y  -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${fname1}
+/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -framerate 8 -i '/dataSIO/PFM_Simulations/Plots/his_tempuv_LV2*.png'  -y  -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${fname2}
+/usr/bin/ffmpeg -loglevel quiet -pattern_type glob -framerate 8 -i '/dataSIO/PFM_Simulations/Plots/his_tempuv_LV3*.png'  -y  -c:v libx264  -pix_fmt yuv420p  -movflags +faststart    ${fname3}
 
 cp  ${fname1}   LV1_tempuv_latest.mp4
 cp  ${fname2}   LV2_tempuv_latest.mp4

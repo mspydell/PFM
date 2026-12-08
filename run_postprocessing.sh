@@ -50,6 +50,9 @@ fsterr=/home/ffeddersen/PFM_NEW/log/LVs_forecast_system_${dateZ}0600Z_ERROR.log
 cd /home/ffeddersen/PFM_NEW/sdpm_py_util/
 python -u -W "ignore" generate_PFM_images_LV123.py >> ${fstdout}  2> >(tee -a ${fstderr} >&2)
 
+cd /home/ffeddersen/PFM_NEW/ModelQC/ForecastMovies
+python -u -W "ignore" generate_PFM_images_LV4.py  >> ${fstdout}  2> >(tee -a ${fstderr} >&2)
+
 cd /home/ffeddersen/PFM_NEW
 echo "Now copying to dataSIO and website"
 ./copy_forecast_to_dataSIO.sh
@@ -89,7 +92,5 @@ cd /home/ffeddersen/PFM_NEW/ModelQC/Moorings
 cd /home/ffeddersen/PFM_NEW/ModelQC_DA
 ./make_modelqc_DA.sh
 
-# make files for SD County
-cd /home/ffeddersen/PFM_NEW/DataForSDCounty
 
 
