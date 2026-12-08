@@ -37,7 +37,7 @@ conda activate PHM-env
 
 dateZ=$(date '+%Y%m%d')
 fstdout=/home/ffeddersen/PFM_NEW/log/LVs_forecast_system_${dateZ}0600Z.log
-fsterr=/home/ffeddersen/PFM_NEW/log/LVs_forecast_system_${dateZ}0600Z_ERROR.log
+fstderr=/home/ffeddersen/PFM_NEW/log/LVs_forecast_system_${dateZ}0600Z_ERROR.log
 
 
 #python  -u -W "ignore" driver_run_forecast_all_LVs.py > ${fstdout}  2> >(tee -a ${fstderr} >&2)
@@ -50,8 +50,18 @@ fsterr=/home/ffeddersen/PFM_NEW/log/LVs_forecast_system_${dateZ}0600Z_ERROR.log
 cd /home/ffeddersen/PFM_NEW/sdpm_py_util/
 python -u -W "ignore" generate_PFM_images_LV123.py >> ${fstdout}  2> >(tee -a ${fstderr} >&2)
 
+# The LV4 movie images.  Until 2026-12-07 driver_run_forecast_LV1234.py made
+# these inside the forecast (lvs_to_plt included 'LV4'); they are now made here,
+# in parallel, by Akanksha's generate_PFM_images_LV4.py.  Only one of the two may
+# be enabled -- the run stamp differs (10 digits here, 12 in the old images), so
+# make_movies.sh would glob both sets.  This has to stay above
+# copy_forecast_to_dataSIO.sh, which moves the images to /dataSIO and makes the
+# movies.  It needs no arguments: the history file, grid and plot folder come
+# from /scratch/PFM_Simulations/forecast_info.pkl, the same pkl the LV1-3 images
+# use.  About 50 s.
 cd /home/ffeddersen/PFM_NEW/ModelQC/ForecastMovies
-python -u -W "ignore" generate_PFM_images_LV4.py  >> ${fstdout}  2> >(tee -a ${fstderr} >&2)
+python -u -W "ignore" generate_PFM_images_LV4.py >> ${fstdout}  2> >(tee -a ${fstderr} >&2)
+
 
 cd /home/ffeddersen/PFM_NEW
 echo "Now copying to dataSIO and website"

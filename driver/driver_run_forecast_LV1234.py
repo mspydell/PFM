@@ -76,8 +76,17 @@ def driver_run_forecast_LV1234( pkl_fnm ):
             utilfuns.copy_mv_nc_file_v2('river','lv4',pkl_fnm)
             print('moving on...')
 
+    # 'LV4' made the per-frame snapshots (his_tempuv/dye_01/dye_02/Hwave_LV4_*.png)
+    # that feed the LV4 movies.  Dropped 2026-12-07: in the operational those images
+    # are now made by ModelQC/ForecastMovies/generate_PFM_images_LV4.py, which
+    # run_postprocessing.sh runs before copy_forecast_to_dataSIO.sh.  Two generators
+    # writing at once would put two sets of images in the make_movies.sh glob (the
+    # run stamp differs, 12 digits here and 10 there), so only one may be enabled.
+    # The DA test cycle runs no postprocessing and makes no movies, so there this
+    # only stops writing images that nothing read.
+    # 'LV4dye' stays: it is make_dye_plots (the hovmollers and alongshore plots).
     #lvs_to_plt = ['LV1','LV2','LV3','LV4','LV4dye']
-    lvs_to_plt = ['LV4','LV4dye']
+    lvs_to_plt = ['LV4dye']
     print('making history and dye plots for levels...')
     print(lvs_to_plt)
     t01 = datetime.now()
