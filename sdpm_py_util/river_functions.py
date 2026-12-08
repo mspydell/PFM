@@ -1696,6 +1696,13 @@ def get_forecasted_Q_IBWC(pkl_fnm):
 #   SAB  Discharge.Telemetry-ADS-mgd@11-SAB-Pre      plant influent  -> Q_PB_tot
 #   PB   Discharge.Telemetry-ADS-mgd@11-PUNTA-BANDERA beach channel  -> Q_PB_WW
 #
+# These are PARALLEL paths, not nested ones.  The diversion that feeds the
+# beach channel sits UPSTREAM of the plant, so channel water never crosses the
+# influent gauge, and both paths reach the ocean at Punta Bandera: treated
+# effluent from the plant plus raw flow down the channel.  The key 'Q_PB_tot'
+# is therefore a misnomer kept for compatibility -- it is the influent alone,
+# not the total.  set_dynamic_PB forms the total as SAB + PB.
+#
 # Both requests pass UnitID=128, so the CSVs arrive in m3/s already, and
 # Timezone=0, so the stamps are UTC and compare directly with PFM['fetch_time'].
 #
@@ -1929,6 +1936,12 @@ def set_dynamic_PB(PFM):
     reading is negated here.  Getting this wrong turns Punta Bandera into an
     intake, which is why it is asserted below rather than trusted.
 
+    Formulation.  The gauges measure parallel paths, so the discharge into
+    the ocean is the sum and the dye is the raw fraction of that sum:
+
+        Q_PB   = -(q_sab + q_ww)
+        dye_PB =   q_ww / (q_sab + q_ww)
+
     Policy, as agreed:
       - record ends more than PB_MAX_STALE_DAYS before the forecast start
             -> static values
@@ -1978,35 +1991,68 @@ def set_dynamic_PB(PFM):
         print('    NOTE  the 1-day window is only %.0f%% covered; using the '
               '2-day mean instead' % (100 * cov1))
 
-    q_tot = means['Q_PB_tot', nd]
-    q_ww  = means['Q_PB_WW',  nd]
-    if not np.isfinite(q_tot) or not np.isfinite(q_ww):
-        return keep_static('the %d-day mean is NaN (tot=%s, ww=%s)'
-                           % (nd, q_tot, q_ww))
-    if q_tot <= 0.0:
-        return keep_static('the %d-day mean total flow is %.4f m3/s, not positive'
-                           % (nd, q_tot))
+    # The two gauges measure PARALLEL paths (see the module header), so the
+    # discharge at Punta Bandera is their SUM and the dye is the raw fraction
+    # of that sum:
+    #
+    #     q_ocean = q_sab + q_ww        plant effluent + raw channel
+    #     dye     = q_ww / q_ocean      bounded in [0,1] by construction
+    #
+    # This supersedes q_ocean = q_sab with dye = q_ww / q_sab, which assumed
+    # the channel was a SUBSET of the influent.  It is not.  Over the 20 days
+    # to 2026-12-07 the two gauges correlate at -0.53, and during the bypass
+    # that began 2026-12-01 the channel read up to 20x the influent -- which a
+    # subset cannot do.  The old ratio then went above 1 and was clamped to a
+    # dye of 1.0 while q_sab had collapsed, so 2026-12-04 forced ROMS with
+    # 0.0383 m3/s at dye 1.0 (0.038 of dye mass against the static 0.585, 15x
+    # too little) and logged it as a success.  Clamping an impossible ratio
+    # hid the one fact that mattered: the formula's own assumption had failed.
+    #
+    # The new ratio cannot leave [0,1], so there is nothing to clamp, and it
+    # agrees with the old one to a few percent whenever the plant runs
+    # normally and q_ww << q_sab (2026-11-29: 0.134 against 0.155).
+    q_sab = means['Q_PB_tot', nd]        # SAB-Pre influent -> treated effluent
+    q_ww  = means['Q_PB_WW',  nd]        # beach channel, raw
+    if not np.isfinite(q_sab) or not np.isfinite(q_ww):
+        return keep_static('the %d-day mean is NaN (sab=%s, ww=%s)'
+                           % (nd, q_sab, q_ww))
+    # A negative mean is a broken gauge, not reversed flow -- neither path can
+    # run backwards.  Reject rather than clip to zero, which would quietly
+    # bias the sum and could push the ratio outside [0,1].
+    if q_sab < 0.0 or q_ww < 0.0:
+        return keep_static('a %d-day mean is negative (sab=%.4f m3/s, '
+                           'ww=%.4f m3/s); neither gauge can read below zero'
+                           % (nd, q_sab, q_ww))
 
-    dye = q_ww / q_tot
-    if dye < 0.0 or dye > 1.0:
-        # the two gauges are independent, so PB can briefly read above SAB --
-        # a raw FRACTION above 1 is still impossible, so clamp and be loud.
-        print('    WARNING  Q_PB_WW/Q_PB_tot = %.4f, outside [0,1]; clamped. '
-              'The two gauges disagree -- worth a look.' % dye)
-        dye = float(min(max(dye, 0.0), 1.0))
+    q_ocean = q_sab + q_ww
+    if q_ocean <= 0.0:
+        return keep_static('the %d-day total discharge is %.4f m3/s, '
+                           'not positive' % (nd, q_ocean))
+
+    dye = q_ww / q_ocean
+    # guaranteed by the two tests above: a tripwire, never a clamp
+    assert 0.0 <= dye <= 1.0, 'dye %r outside [0,1]' % dye
 
     import datetime as _dt
     win0 = prov['t_end'] - _dt.timedelta(days=nd)
     print('    window   %s .. %s UTC   (%d-day trailing mean)'
           % (win0.strftime('%Y-%m-%d %H:%M'),
              prov['t_end'].strftime('%Y-%m-%d %H:%M'), nd))
-    print('    Q_PB_tot ' + _pb_fmt_q(q_tot) + '   coverage %3.0f%%'
+    print('    SAB influent ' + _pb_fmt_q(q_sab) + '   coverage %3.0f%%'
           % (100 * prov['coverage']['Q_PB_tot', nd]))
-    print('    Q_PB_WW  ' + _pb_fmt_q(q_ww) + '   coverage %3.0f%%'
+    print('    PB  channel  ' + _pb_fmt_q(q_ww) + '   coverage %3.0f%%'
           % (100 * prov['coverage']['Q_PB_WW', nd]))
+    print('    total        ' + _pb_fmt_q(q_ocean) + '   (influent + channel)')
+    if q_ww > q_sab:
+        # Worth saying out loud: the channel outrunning the influent is the
+        # plant being bypassed, which is exactly the state the old nested
+        # formula could not represent.
+        print('    NOTE  the channel is carrying more than the plant influent'
+              ' -- the plant is being bypassed,')
+        print('          so most of this discharge is raw.')
     print('    -> PFM[\'Q_PB\']   = %.4f m3/s   (negative = into the domain)'
-          % (-q_tot))
-    print('    -> PFM[\'dye_PB\'] = %.4f        (= Q_PB_WW / Q_PB_tot)' % dye)
+          % (-q_ocean))
+    print('    -> PFM[\'dye_PB\'] = %.4f        (= channel / total)' % dye)
     print('    was static        Q_PB %s, dye_PB %s' % (q_static, dye_static))
     print('    record ends %s UTC (%.1f h before the forecast start)'
           % (prov['t_end'].strftime('%Y-%m-%d %H:%M'), prov['stale_hours']))
@@ -2014,6 +2060,6 @@ def set_dynamic_PB(PFM):
           % (_dt.datetime.fromtimestamp(prov['sab_mtime']).strftime('%Y-%m-%d %H:%M'),
              _dt.datetime.fromtimestamp(prov['pb_mtime']).strftime('%Y-%m-%d %H:%M')))
 
-    PFM['Q_PB']   = -float(q_tot)
+    PFM['Q_PB']   = -float(q_ocean)
     PFM['dye_PB'] = float(dye)
     return True
