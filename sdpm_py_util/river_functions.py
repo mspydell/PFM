@@ -2180,8 +2180,18 @@ def set_dynamic_PB(PFM):
                            'not positive' % (nd, q_ocean))
 
     dye = q_ww / q_ocean
-    # guaranteed by the two tests above: a tripwire, never a clamp
-    assert 0.0 <= dye <= 1.0, 'dye %r outside [0,1]' % dye
+    # The two tests above make this unreachable -- both terms are finite and
+    # non-negative and the sum is positive, and IEEE addition of a positive to
+    # q_ww never rounds below q_ww, so the ratio cannot exceed 1.  It is a
+    # tripwire rather than a clamp: a value outside [0,1] here would mean the
+    # reasoning above is wrong, and the forecast should not quietly run on it.
+    # Still NOT an assert.  This function's contract is that it never raises,
+    # because a gauge problem must not cost a forecast, and an assert would
+    # also vanish under python -O.  So it falls back like every other failure.
+    if not (0.0 <= dye <= 1.0):
+        return keep_static('dye came out %r, outside [0,1], from sab=%.6f '
+                           'ww=%.6f -- this should be impossible; the gauges '
+                           'or the arithmetic need a look' % (dye, q_sab, q_ww))
 
     import datetime as _dt
     win0 = prov['t_end'] - _dt.timedelta(days=nd)
