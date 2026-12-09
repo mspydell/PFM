@@ -462,6 +462,91 @@ def reuse_archived_lv1_bc(pkl_fnm):
         return False
 
 
+def reuse_archived_river(pkl_fnm):
+    """Use the archived LV4 river file instead of rebuilding it, when one fits.
+
+    The sibling of reuse_archived_lv1_bc, and it behaves the same way: returns
+    True if the archived file was put in place and mk_lv4_river_nc can be
+    skipped, False to build normally.
+
+    IN NORMAL OPERATION THIS ALWAYS RETURNS FALSE.  The lookup is by the
+    forecast's own start time and tonight's river file has not been archived
+    yet -- copy_mv_nc_file_v2 archives it after the run -- so a new forecast
+    never finds one and nothing changes.  It hits only when a PAST forecast
+    start is re-run.
+
+    That is the case worth having.  mk_lv4_river_nc goes to the network, via
+    rivfuns.get_river_flow_nwm for the gauged rivers and the IBWC telemetry
+    for Punta Bandera, so a rerun of a past date gets TODAY's discharge on
+    that date's time axis.  Over the 2026-12-02 storm that is not a detail:
+    the Otay ran -4.05 m3/s on 12-03 against -0.79 a week later, and the
+    Tijuana River -5.52 against -0.42, a factor of 5 to 13 in the forcing
+    that drives the LV4 dye.  Reusing the archive also means a rerun and the
+    operational forecast it is compared against share one river file, which
+    is the whole point of running the comparison.
+
+    PFM_DA already does exactly this copy -- see da_stages._stage_lv4_river,
+    which takes the same file from the same archive and was verified
+    byte-identical to a hand-staged one on 2026-10-08.  This is the forecast
+    side of it, with the coverage check reuse_archived_lv1_bc applies.
+
+    The file must COVER the window, checked on its own time axis rather than
+    its name, because the operational writes five days and a shorter rerun
+    must not be handed a file that stops early.
+
+    Disable with PFM['lv4_river_reuse'] = False.
+    """
+    import datetime as _dt
+    import shutil as _sh
+    import numpy as _np
+    import netCDF4 as _nc
+
+    try:
+        PFM = initfuns.get_model_info(pkl_fnm)
+        if not PFM.get('lv4_river_reuse', True):
+            return False
+        t1, t2 = PFM['sim_time_1'], PFM['sim_time_2']
+        dir_in = PFM.get('archive_dir',
+                         '/dataSIO/PFM_Simulations/Archive/Forcing/')
+        src = os.path.join(dir_in, 'river_LV4_' + t1.strftime('%Y%m%d%H') + '.nc')
+        if not os.path.isfile(src):
+            return False
+
+        t0 = PFM['modtime0']
+        with _nc.Dataset(src) as d:
+            tv = _np.asarray(d['river_time'][:], dtype=float).ravel()
+            if tv.size == 0:
+                return False
+            u = str(getattr(d['river_time'], 'units', 'days')).strip().lower()
+            sc = 86400.0 if u.startswith('day') else 1.0
+            lo = t0 + _dt.timedelta(seconds=float(tv.min()) * sc)
+            hi = t0 + _dt.timedelta(seconds=float(tv.max()) * sc)
+        slack = _dt.timedelta(minutes=1)
+        if lo > t1 + slack or hi < t2 - slack:
+            print('reuse_archived_river: ' + os.path.basename(src) + ' spans ' +
+                  lo.strftime('%Y-%m-%d %H:%M') + ' .. ' +
+                  hi.strftime('%Y-%m-%d %H:%M') + ', which does not cover ' +
+                  t1.strftime('%Y-%m-%d %H:%M') + ' .. ' +
+                  t2.strftime('%Y-%m-%d %H:%M') + ' -- building it instead')
+            return False
+
+        dst = os.path.join(PFM['lv4_forc_dir'], PFM['lv4_river_file'])
+        os.makedirs(PFM['lv4_forc_dir'], exist_ok=True)
+        tmp = dst + '.part'
+        _sh.copyfile(src, tmp)
+        os.replace(tmp, dst)
+        print('*** reuse_archived_river: using the ARCHIVED river file ' +
+              os.path.basename(src) + ' (covers ' + lo.strftime('%Y-%m-%d %H') +
+              'Z .. ' + hi.strftime('%Y-%m-%d %H') + 'Z); not rebuilding from '
+              'NWM and the IBWC gauges.  This is a RERUN of a past forecast '
+              'start, so the discharge is the one that date ran with. ***')
+        return True
+    except Exception as e:                                   # noqa: BLE001
+        print('reuse_archived_river: ' + type(e).__name__ + ': ' + str(e) +
+              ' -- building it instead')
+        return False
+
+
 def archive_lv1_bc(pkl_fnm):
     """Archive LV1_OCEAN_BC.nc as LV1_BC_<YYYYMMDDHH>.nc, stamped from its DATA.
 

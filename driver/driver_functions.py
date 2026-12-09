@@ -1921,14 +1921,22 @@ def run_fore_LV4(pkl_fnm):
     cmd_list = ['python','-u','-W','ignore','ocn_funs_forecast.py','mk_lv4_nud_nc',pkl_fnm]
     ret2 = subprocess.run(cmd_list)   
     print('nud return code: ' + str(ret2.returncode) + ' (0=good)')  
-    cmd_list = ['python','-u','-W','ignore','ocn_funs_forecast.py','mk_lv4_river_nc',pkl_fnm]
-    ret3 = subprocess.run(cmd_list)   
-    print('river return code: ' + str(ret3.returncode) + ' (0=good)')  
+    # A RERUN of a past forecast start reuses the river file that start
+    # actually ran with, instead of rebuilding it from today's NWM and IBWC
+    # readings on an old time axis.  Returns False for a normal forecast --
+    # tonight's file is not archived until after the run -- so this changes
+    # nothing in operation.  Same pattern as reuse_archived_lv1_bc above.
+    if utilfuns.reuse_archived_river(pkl_fnm):
+        ret3 = None
+    else:
+        cmd_list = ['python','-u','-W','ignore','ocn_funs_forecast.py','mk_lv4_river_nc',pkl_fnm]
+        ret3 = subprocess.run(cmd_list)   
+        print('river return code: ' + str(ret3.returncode) + ' (0=good)')  
     os.chdir('../sdpm_py_util')
     if ret1.returncode != 0 or ret2.returncode != 0:
         print('one or both clm or nud nc files were made incorrectly, aborting simulation!')
         sys.exit(1)
-    if ret3.returncode != 0: 
+    if ret3 is not None and ret3.returncode != 0: 
         print('river nc file was made incorrectly, aborting simulation!')
         sys.exit(1)
 
