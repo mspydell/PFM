@@ -57,9 +57,10 @@ LEVELS = ("LV1", "LV2", "LV3", "LV4")
 # inherited from PFM's own LV4, not produced by the DA.
 _NEED = {lv: ("zeta", "u", "v", "temp", "salt") for lv in LEVELS}
 _NEED["LV4"] = _NEED["LV4"] + ("dye_01", "dye_02")
-_RANGE = {lv: {"temp": (-3.0, 40.0), "salt": (0.0, 45.0), "zeta": (-5.0, 5.0)}
-          for lv in LEVELS}
-_RANGE["LV4"] = {"temp": (-3.0, 40.0), "salt": (0.0, 60.0), "zeta": (-5.0, 5.0)}
+# The SAME bounds stage_handoff validated these files with when it wrote them.
+# Not a second copy: a second copy is exactly what cost the 2026-12-03 forecast.
+# See da_config.handoff_range.
+_RANGE = {lv: C.handoff_range(lv) for lv in LEVELS}
 
 # the DA history that holds t_fore as its LAST record, used only as a fallback
 _HIS = {"LV1": lambda y: C.io_dir() / "ocean_fwd_outer1.nc",

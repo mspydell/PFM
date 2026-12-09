@@ -106,6 +106,60 @@ PFM_HIS = {lv: PFM_ARCHIVE / f"{lv}_His" for lv in ("LV1", "LV2", "LV3", "LV4")}
 # get_river_flow_nwm, and PFM_DA sources only what is already on disk.
 PFM_FORCING_ARCHIVE = PFM_ARCHIVE / "Forcing"
 
+def handoff_range(lv: str) -> dict:
+    """Acceptable water-cell ranges for a handoff IC, per level.
+
+    ONE definition on purpose.  Both ends of the handoff consult this: the
+    WRITING end (da_stages.stage_handoff, which decides the manifest verdict)
+    and the CONSUMING end (da_ic_handoff.detect_da_ics, which decides whether
+    the forecast starts from the analysis).  They used to carry separate
+    copies, and on 2026-12-09 those copies disagreed -- the writing end had
+    been widened to let LV4 salinity undershoot zero while the consuming end
+    had not -- which would have written and archived a valid IC with
+    verdict=ok and then had the forecast refuse it, dropping ALL FOUR levels
+    to restarts with only a "DA ICs are PARTIAL" line to say the analysis had
+    been thrown away.  Change the bound here and both ends move together.
+
+    LV4 gets a wider salinity CEILING because it has WET_DRY and intertidal
+    cells in the bay and estuary that carry genuinely hypersaline water.
+    Measured 2026-10-08: 230 wet cells above 45 PSU, 0.0058% of the grid,
+    topping out at 54.1 -- and they are INHERITED, not produced here.  PFM's
+    own operational LV4 carries exactly the same 230 cells at the same values,
+    the increment does not touch them, and after 24 h our 54.37 tracks PFM's
+    own 54.36.  The ceiling is 60 rather than something larger so a real
+    salinity blow-up is still caught; the research notes record LV4 histories
+    reaching 194 PSU in dried cells, which this still rejects.
+
+    LV4's salinity FLOOR is -0.1 rather than 0.0 for the mirror-image reason.
+    A hard 0.0 is a bound the model legitimately rides against: of the 62 LV4
+    handoff ICs written since 2026-10-07 the minimum water-cell salinity was
+    exactly 0.00000 on five nights and below 0.0001 on several more, because
+    the river point sources inject salt=0 water into channels one or two cells
+    wide.  On 2026-12-03 that cost a whole forecast: the storm peaking 12-02
+    (Otay, river 8, -51.95 m3/s; river 6, -72.77) made the advection scheme
+    undershoot in 32 cells of 3,932,020 -- one column, xi 438, eta 796-810,
+    h = 1.28 m, upper half of the water column -- bottoming out at -0.0118
+    PSU.  verdict=failed, BAD:handoff, and --require-da correctly skipped the
+    07:00 forecast, so there is no PFM_testing history for 2026-12-03 at any
+    level even though the 4D-Var and all three child runs were fine.
+
+    That was a false positive.  PFM's own operational LV4 has the SAME cells
+    negative at the same valid time and slightly worse (-0.0153 in 38 cells at
+    hour 24 of LV4_ocean_his_202612020000.nc, -0.0178 at hour 25), recovering
+    by hour 28; it carries them forward silently because nothing checks it.
+    0.012 PSU is three orders of magnitude below any physical signal and
+    nothing ROMS cannot swallow, so -0.1 tolerates the numerics while leaving
+    a genuine freshening blow-up as far out of range as it ever was.
+
+    LV1-3 keep the hard 0.0: their lowest water-cell salinity in those same 62
+    cycles is +28.85 (LV1), +32.23 (LV2) and +32.92 (LV3), so the strict floor
+    costs them nothing.
+    """
+    if lv == "LV4":
+        return {"temp": (-3.0, 40.0), "salt": (-0.1, 60.0), "zeta": (-5.0, 5.0)}
+    return {"temp": (-3.0, 40.0), "salt": (0.0, 45.0), "zeta": (-5.0, 5.0)}
+
+
 # Which parent each child takes boundaries from.  Strictly sequential: LV3 cannot
 # start before LV2 has written its history.
 BC_PARENT = {"LV2": "LV1", "LV3": "LV2", "LV4": "LV3"}

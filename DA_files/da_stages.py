@@ -1664,49 +1664,6 @@ def _assert_lv4_in_consistent(run_dir: Path, ctx: Ctx, ic: Path,
 # ---------------------------------------------------------------------------
 # stage 10: the handoff -- extract t = 24 h from each level
 # ---------------------------------------------------------------------------
-def _handoff_range(lv: str) -> dict:
-    """Acceptable water-cell ranges, per level.
-
-    LV4 gets a wider salinity bound because it has WET_DRY and intertidal cells
-    in the bay and estuary that carry genuinely hypersaline water.  Measured
-    2026-10-08: 230 wet cells above 45 PSU, 0.0058% of the grid, topping out at
-    54.1 -- and they are INHERITED, not produced here.  PFM's own operational LV4
-    carries exactly the same 230 cells at the same values, the increment does not
-    touch them, and after 24 h our 54.37 tracks PFM's own 54.36.
-
-    The bound is 60 rather than something larger so a real salinity blow-up is
-    still caught; the research notes record LV4 histories reaching 194 PSU in
-    dried cells, which this would still reject.
-
-    LV4's salinity FLOOR is -0.1 rather than 0.0 for the mirror-image reason.
-    A hard 0.0 is a bound the model legitimately rides against: of the 62 LV4
-    handoff ICs written since 2026-10-07 the minimum water-cell salinity was
-    exactly 0.00000 on five nights and below 0.0001 on several more, because
-    the river point sources inject salt=0 water into channels one or two cells
-    wide.  On 2026-12-03 that cost a whole forecast: the storm peaking 12-02
-    (Otay, river 8, -51.95 m3/s; river 6, -72.77) made the advection scheme
-    undershoot in 32 cells of 3,932,020 -- one column, xi 438, eta 796-810,
-    h = 1.28 m, upper half of the water column -- bottoming out at -0.0118 PSU.
-    verdict=failed, BAD:handoff, and --require-da correctly skipped the 07:00
-    forecast, so there is no PFM_testing history for 2026-12-03 at any level.
-
-    That was a false positive.  PFM's own operational LV4 has the SAME cells
-    negative at the same valid time and slightly worse (-0.0153 in 38 cells at
-    hour 24 of LV4_ocean_his_202612020000.nc, -0.0178 at hour 25), recovering
-    by hour 28; it carries them forward silently because nothing checks it.
-    0.012 PSU is three orders of magnitude below any physical signal and
-    nothing ROMS cannot swallow, so -0.1 tolerates the numerics while leaving
-    a genuine freshening blow-up as far out of range as it ever was.
-
-    LV1-3 keep the hard 0.0: their lowest water-cell salinity in those same 62
-    cycles is +28.85 (LV1), +32.23 (LV2) and +32.92 (LV3), so the strict floor
-    costs them nothing.
-    """
-    if lv == "LV4":
-        return {"temp": (-3.0, 40.0), "salt": (-0.1, 60.0), "zeta": (-5.0, 5.0)}
-    return {"temp": (-3.0, 40.0), "salt": (0.0, 45.0), "zeta": (-5.0, 5.0)}
-
-
 def stage_handoff(ctx: Ctx) -> dict:
     """The t = 24 h state of each level IS the state at t_fore, so it is exactly
     the IC the forecast needs.  Written to IC_out/ and archived.
@@ -1752,7 +1709,7 @@ def stage_handoff(ctx: Ctx) -> dict:
                   log=C.SCRATCH / "Log" / f"{ctx.yfore}_handoff.log")
         chk = V.nc_ok(out, need_vars=need, expect_time=ctx.t_fore,
                       min_bytes=20 << 20, finite_vars=("zeta", "temp", "salt"),
-                      water_range=_handoff_range(lv), grid=C.GRID[lv])
+                      water_range=C.handoff_range(lv), grid=C.GRID[lv])
         if not chk:
             raise RuntimeError(f"{lv} handoff IC invalid: {chk.why} (rc={rc})")
         arch = V.ensure_archived(out, C.ARCHIVE / "IC_out")
