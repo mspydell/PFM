@@ -106,7 +106,7 @@ def create_model_info_dict():
     # LV4 timestep: force the reduced dt (1.5 s, ndtfast 6) far more often than
     # the calibrated rule in run_funs.py would.  run_funs.HTIDE_DT_CRIT is 2.3 m,
     # just above the highest tide range seen to run cleanly; this drops the trip
-    # point to 1.8 m.  That is NOT a recalibration, and it is set here rather
+    # point to 1.95 m.  That is NOT a recalibration, and it is set here rather
     # than in run_funs.py on purpose -- see below.
     #
     # Why:  LV4 blew up on 2026-12-09 (MaxSpeed 5.3e+01, Cw 32 at step 2) with a
@@ -119,11 +119,24 @@ def create_model_info_dict():
     # the DA restart file fixes the cause; until then the smaller dt is the only
     # lever we have, so it is deliberately over-triggered.
     #
-    # Cost:  over the 92 LV4 runs in log/, 2.3 m trips 4 (4%), 1.95 m trips 22
-    # (24%) and 1.8 m trips 30 (33%).  dt 2.0 -> 1.5 is ~33% more steps,
-    # ~35 min/night.  1.95 m would keep only 0.05 m of margin over the one
-    # observed failure while saving ~8 nights in 92; 1.8 m buys real margin on a
-    # proxy we know to be weak, which is the right trade while the cause stands.
+    # Cost, counting the WHOLE rule and not just this term -- the river term
+    # (max(Qtj) > 12 m3/s) already forces the small dt on 16 of the 91 past runs
+    # in log/, which is why 12-01..12-05 ran at dt=1.5 with tide ranges of only
+    # 1.4-1.7 m.  Fraction of runs taking dt=1.5:
+    #     hcrit 2.30 m -> 20/91 (22%)   [river 16, tide 4]
+    #     hcrit 1.95 m -> 38/91 (42%)   [river 16, tide 22]
+    #     hcrit 1.80 m -> 46/91 (51%)   [river 16, tide 30]
+    # dt 2.0 -> 1.5 is ~33% more steps, ~35 min/night.  1.80 m would put over
+    # half of all nights on the slow path.  1.95 m is taken instead: it still
+    # covers the 2.001 m failure, and because the tide is NOT the mechanism here,
+    # extra "margin" on it buys nothing real -- only the lower duty cycle is a
+    # genuine difference between the two values.
+    #
+    # The honest discriminator is the count of thin-water (1-2 m) wet cells in
+    # the handoff IC: 5.5-9.1k over 12-01..12-06, then 13345 / 14103 / 14513 on
+    # 12-07 / -08 / -09.  That isolates the at-risk regime far better than any
+    # tide threshold and is cheap to compute from the IC just before the run.
+    # It is the right replacement for this line if the restart handoff slips.
     #
     # Set HERE, not in run_funs.py, because main carries HTIDE_DT_CRIT = 2.3
     # (commit 6261e89) and editing that constant on adding_DA puts a merge
@@ -134,7 +147,7 @@ def create_model_info_dict():
     # Falk's operational reads his own copy and is unaffected either way.
     #
     # REMOVE THIS LINE once the LV4 handoff uses the DA restart.
-    PFM['lv4_htide_dt_crit'] = 1.8
+    PFM['lv4_htide_dt_crit'] = 1.95
 
     if ocn_model == 'hycom_new' or ocn_model == 'hycom_hind_wtide':
         add_tides=0 # the new version of hycom has tides, we don't need to add them
