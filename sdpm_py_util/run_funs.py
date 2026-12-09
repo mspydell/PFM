@@ -617,46 +617,7 @@ def run_slurm_LV3( pkl_fnm , mod_type ):
 # fitted coefficients would both invent a trade-off there is no evidence for and
 # miss each case when the other term is small.
 QTJ_DT_CRIT   = 12.0        # m3/s; override with PFM['lv4_qtj_dt_crit']
-# 2026-12-09: LOWERED 2.3 -> 1.8, AND THIS ONE IS NOT A CALIBRATION.
-#
-# Everything above sets a threshold just above the highest value observed to be
-# SAFE.  That cannot be done for this event.  The PFM_DA LV4 forecast for
-# 2026-12-09 00Z blew up 46 model seconds in (MaxSpeed 53 m/s, one history
-# record, 344 MB instead of 6.8 GB) at Htide = 2.001 m -- while 12-07 (2.074 m)
-# and 12-08 (2.075 m) both completed.  No tide threshold separates 2.001 from
-# 2.075, so the tide is not the discriminator here and pretending otherwise by
-# placing a number between them would be fitting noise, which the comment above
-# is at pains to avoid.
-#
-# The actual cause is the DA handoff IC, which is cut out of the LV4 DA HISTORY
-# and therefore carries none of wetdry_mask_{rho,u,v,psi}, tke, gls, Lscale,
-# u/v/ubar/vbar_stokes or ru/rv/rubar/rvbar/rzeta.  Every PFM_DA LV4 run starts
-# cold in the wet/dry, turbulence and wave-current state and has to regenerate
-# it in the first steps; in the 1-2 m cells of south San Diego Bay and south of
-# the TJ mouth that produced a vertical Courant number of 32 by step 2 and a
-# runaway by step 23.  PFM's operational LV4 never sees this because it
-# continues from a true restart.  The DA's own lv4_fwd restart holds every
-# missing field with its last record exactly at t_fore, so the fix is to hand
-# LV4 that instead -- and when it lands, PUT THIS BACK TO 2.3.
-#
-# Until then 1.8 is deliberate over-triggering: it buys dt 1.5/ndtfast 6 on the
-# whole current spring run (12-05 1.874 through 12-09, DA side 2.042) at about
-# 33% more LV4 wall clock, on the same asymmetry the comment above states --
-# ~35 min of wall clock against the whole forecast.  It is insurance, not a
-# diagnosis, and at Cw = 32 a 25% smaller dt is not guaranteed to be enough.
-#
-# ON adding_DA ONLY, DELIBERATELY.  main carries 2.3 and should keep it: the
-# operational LV4 continues from a true ROMS restart and has never shown this
-# failure, so lowering it there would cost Falk ~35 min of wall clock on every
-# spring-tide night for a problem his run does not have.  This branch is the
-# one that starts LV4 cold.  (sdpm_py_util/run_funs.py already differs between
-# the branches -- the SWAN relative-path fix -- and merges cleanly.)
-#
-# A better predictor exists if this needs revisiting: thin wet cells in the IC
-# (0.35 <= h+zeta < 0.75 m) ran 5.5-9.1k on 12-01..12-06, then 13345, 14103 and
-# 14513 on 12-07, -08 and -09.  It tracks the risk far better than the tide
-# does, but it still does not separate 12-09 from 12-08 on its own.
-HTIDE_DT_CRIT = 1.8         # m;    override with PFM['lv4_htide_dt_crit']
+HTIDE_DT_CRIT = 2.3         # m;    override with PFM['lv4_htide_dt_crit']
 
 # Tide range is measured at the COAST near the TJRE mouth, from the LV1 history,
 # NOT from LV1_OCEAN_BC.  The open boundary runs about 0.67 of the coastal range

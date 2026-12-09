@@ -103,6 +103,39 @@ def create_model_info_dict():
     # a past forecast ran with.  ~44 MB per cycle.
     PFM['archive_lv1_bc_dir'] = '/dataSIO/PFM_Simulations/Archive/LV1_BC_files/'
 
+    # LV4 timestep: force the reduced dt (1.5 s, ndtfast 6) far more often than
+    # the calibrated rule in run_funs.py would.  run_funs.HTIDE_DT_CRIT is 2.3 m,
+    # just above the highest tide range seen to run cleanly; this drops the trip
+    # point to 1.8 m.  That is NOT a recalibration, and it is set here rather
+    # than in run_funs.py on purpose -- see below.
+    #
+    # Why:  LV4 blew up on 2026-12-09 (MaxSpeed 5.3e+01, Cw 32 at step 2) with a
+    # tide range of 2.001 m, while 12-07 (2.074 m) and 12-08 (2.075 m) both ran
+    # to completion.  The tide therefore does not discriminate this failure at
+    # all: no threshold can admit 12-07/08 and reject 12-09.  The real cause is
+    # the cold-start handoff IC, which carries no wetdry_mask, no tke/gls/Lscale,
+    # no Stokes terms and no ru/rv/rubar/rvbar/rzeta, so the first barotropic
+    # steps see an inconsistent state in 1-2 m cells.  Switching the handoff to
+    # the DA restart file fixes the cause; until then the smaller dt is the only
+    # lever we have, so it is deliberately over-triggered.
+    #
+    # Cost:  over the 92 LV4 runs in log/, 2.3 m trips 4 (4%), 1.95 m trips 22
+    # (24%) and 1.8 m trips 30 (33%).  dt 2.0 -> 1.5 is ~33% more steps,
+    # ~35 min/night.  1.95 m would keep only 0.05 m of margin over the one
+    # observed failure while saving ~8 nights in 92; 1.8 m buys real margin on a
+    # proxy we know to be weak, which is the right trade while the cause stands.
+    #
+    # Set HERE, not in run_funs.py, because main carries HTIDE_DT_CRIT = 2.3
+    # (commit 6261e89) and editing that constant on adding_DA puts a merge
+    # conflict in the file that holds the rule -- the exact kind of divergence
+    # that cost the 2026-12-03 forecast.  This keeps run_funs.py mergeable and
+    # confines the change to the trees that read this input file: the DA cycle
+    # (DA_files/da_config.PFM_INPUT_PY), PFM_DA, and driver/run_PFM_LV1234.sh.
+    # Falk's operational reads his own copy and is unaffected either way.
+    #
+    # REMOVE THIS LINE once the LV4 handoff uses the DA restart.
+    PFM['lv4_htide_dt_crit'] = 1.8
+
     if ocn_model == 'hycom_new' or ocn_model == 'hycom_hind_wtide':
         add_tides=0 # the new version of hycom has tides, we don't need to add them
 
