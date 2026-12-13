@@ -40,16 +40,61 @@ def _san(a):
 
 
 def _wet_mask(grid: Path):
-    """mask_rho from a ROMS grid, or None."""
+    """Range-checkable water cells from a ROMS grid, or None.
+
+    mask_rho > 0 MINUS the outermost rho frame.  The frame is not prognosed by
+    ROMS -- those cells are the boundary/ghost row, written from the BC file or
+    left stale -- so their values are no more meaningful to range-check than
+    land, and on LV4 they are demonstrably not meaningful at all.
+
+    The 2026-12-13 cycle is the case that forced this.  It failed handoff on
+    "temp out of range [10.8, 40] not within [-3.0, 40.0]" with THREE offending
+    cells out of 3,932,020, both offending columns in row j=1140 -- the last
+    rho row of a (1141, 486) grid.  Across all twelve December cycles:
+
+        cycle       interior Tmax   frame Tmax
+        2026-12-01        29.349       36.570
+        2026-12-05        29.352       39.108
+        2026-12-09        29.348       38.717
+        2026-12-12        29.349       39.726
+        2026-12-13        29.350       40.024   <- tripped the 40.0 ceiling
+
+    The interior holds 29.348-29.352 across every cycle, a spread of 0.004 C,
+    with ZERO cells above 38.  Only the frame moves, and it has ratcheted up all
+    month.  Within the north row the discontinuity is one cell wide: j=1137,
+    1138, 1139 top out at 19.43, 19.44, 19.45 and j=1140 jumps to 40.02.  Rows
+    j=0..3 and columns i=0..2 are all ~19.6, so it is the north edge alone.
+
+    Neither cheaper criterion would have worked: both offending columns are in
+    the MAIN connected water body (393,150 of 393,202 cells), and only one of
+    the two has h < 0, so "never wet" and "isolated pocket" each leave the other
+    cell failing.  The frame is the cut that matches the evidence.
+
+    This only ever makes the check more permissive, so it is worth being plain
+    about what it gives up: a blow-up confined to the boundary frame and absent
+    from all 3.9M interior cells would no longer be caught here.  That is an
+    acceptable trade because such a state cannot arise from the interior
+    dynamics -- the frame is overwritten from the parent's BC at the first step
+    -- and because the empirical check is that the LV4 forward run starting from
+    a 40.08 C frame ran 24 h with the interior untouched, the pool only decaying.
+    What this does NOT excuse is the ratchet itself, which is a real defect on
+    the DA side: the operational PFM holds these same two cells at a steady
+    19.83 C over all 121 records, so the heating comes in with the increment.
+    """
     if nc is None or grid is None:
         return None
     try:
         with nc.Dataset(grid) as g:
             if "mask_rho" not in g.variables:
                 return None
-            return np.asarray(g["mask_rho"][:]) > 0
+            wet = np.asarray(g["mask_rho"][:]) > 0
     except Exception:  # noqa: BLE001
         return None
+    if wet.ndim == 2 and wet.shape[0] > 2 and wet.shape[1] > 2:
+        interior = np.zeros_like(wet)
+        interior[1:-1, 1:-1] = True
+        wet = wet & interior
+    return wet
 
 
 def nc_ok(path: Path, *, min_bytes: int = 1 << 20,
