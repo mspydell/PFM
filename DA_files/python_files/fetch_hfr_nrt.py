@@ -61,6 +61,11 @@ WINDOW_HOURS = 24
 FILL_I2 = -32767
 SCALE = 0.01
 
+# ERDDAP circuit breaker.  None = not yet probed, True/False = the verdict.
+_ERDDAP_UP: bool | None = None
+# How long one probe of ERDDAP may take before it counts as unreachable.
+ERDDAP_PROBE_TIMEOUT = 20
+
 # An hour can EXIST upstream with nothing in it: NDBC publishes the timestamp
 # before the radials are assembled.  Measured 2026-10-07, 6 km's newest hour was
 # 0.0% covered and the one before it 8.8% against a ~21% steady state.  Writing
@@ -209,6 +214,63 @@ def _get(url: str, tries: int = 6, pause: int = 20, timeout: int = 300) -> bytes
     raise RuntimeError(f"{type(last).__name__}: {last}  <- {url[:110]}")
 
 
+def erddap_up(res: str) -> bool:
+    """Is ERDDAP reachable AT ALL?  Probed once per process, then remembered.
+
+    Without this the fallback costs an hour whenever ERDDAP is unreachable
+    rather than merely reloading.  _get retries 6 times with growing pauses --
+    about 100 s -- and fetch_window calls it once per missing hour, so a window
+    with 18 hours NDBC does not have burns ~30 min discovering 18 times over
+    that the same host is unreachable.  That is exactly how the 2026-12-14 cycle
+    died: NDBC had published nothing past 2026-12-13 06Z, every later hour fell
+    through to the fallback, and lv1_obs hit its 3600 s ceiling before 4D-Var.
+    The retry budget is right for a dataset mid-reload and wrong for a dead
+    host, and only one probe is needed to tell those apart.
+
+    What ERDDAP was actually doing on 2026-12-14, since the mode matters more
+    than the verdict: three probes of ucsdHfrW6.das from this cluster gave
+    http=000 at 10.0 s, then 404 at 20.7 s, then 404 at 35.6 s, every one with
+    an empty body, against remote_ip 132.239.2.228.  So the host answers -- it
+    is not a routing failure -- but it is slow and inconsistent and the dataset
+    id reads as unknown.  Whether ucsdHfrW6 was renamed or ERDDAP is simply
+    degraded is not something this function can tell, and it does not need to:
+    either way the fallback is unusable, and the point is to find that out once
+    in 20 s instead of 18 times in 30 min.
+
+    A 404 is deliberately treated as down here even though _get's docstring
+    rightly calls it transient for a dataset mid-reload.  A reload clears in
+    minutes; this did not.  The cost of the wrong call is one window's fallback,
+    and the probe runs afresh in the next process.
+    """
+    global _ERDDAP_UP
+    if _ERDDAP_UP is None:
+        url = f"{ERDDAP}/{ERDDAP_ID[res]}.das"
+        t0 = time.time()
+        try:
+            with urllib.request.urlopen(url, timeout=ERDDAP_PROBE_TIMEOUT):
+                _ERDDAP_UP = True
+            print(f"    ERDDAP reachable ({time.time()-t0:.1f}s) -- fallback armed")
+        except Exception as e:  # noqa: BLE001
+            _ERDDAP_UP = False
+            print(f"    ERDDAP UNREACHABLE after {time.time()-t0:.1f}s "
+                  f"({type(e).__name__}: {str(e)[:60]}) -- skipping the fallback "
+                  f"for every hour in this window rather than retrying per hour")
+    return _ERDDAP_UP
+
+
+def ndbc_newest(res: str) -> DT.datetime | None:
+    """The newest hour NDBC's aggregation actually holds, or None if unreadable.
+
+    This is the number that explains a short window, and it is nearly free --
+    ndbc_meta has already read the time axis.
+    """
+    try:
+        times = ndbc_meta(res)["times"]
+    except Exception:  # noqa: BLE001
+        return None
+    return max(times) if len(times) else None
+
+
 def fetch_hour_erddap(t: DT.datetime, res: str) -> tuple | None:
     # ERDDAP does NOT clamp time constraints: asking for an hour it does not have
     # yet returns a 404 that reads exactly like a mid-reload failure.
@@ -260,7 +322,7 @@ def fetch_window(start_date: str, res: str, outdir: Path,
                   f"{type(e).__name__}: {str(e)[:70]}")
             _NDBC.pop(res, None)        # drop a stale handle so the next hour reopens
             got = None
-        if got is None and source == "ndbc":
+        if got is None and source == "ndbc" and erddap_up(res):
             # fall back to ERDDAP for this hour only
             try:
                 got = fetch_hour_erddap(t, res)
@@ -290,8 +352,22 @@ def fetch_window(start_date: str, res: str, outdir: Path,
         print(f"    coverage of the fetched hours: "
               f"{100*min(fr):.1f}%..{100*max(fr):.1f}% of the LV1 box "
               f"(mean {100*sum(fr)/len(fr):.1f}%)")
+
+    # Say WHY the window is short.  "18 missing" invites a hunt for a broken
+    # fetch; "upstream stops at 12-13 06Z" ends the question.  The marker line
+    # is parsed by stage_lv1_obs, so keep its shape.
+    newest = ndbc_newest(res) if source == "ndbc" else None
+    if newest is not None:
+        print(f"    UPSTREAM-HORIZON {newest:%Y-%m-%dT%H:%M}Z  "
+              f"(newest hour NDBC {res} holds)")
+        beyond = [t for t in missing if t > newest]
+        if beyond:
+            print(f"    {len(beyond)} of the {len(missing)} missing hour(s) are "
+                  f"AFTER that horizon: upstream has not published them, so no "
+                  f"amount of retrying will find them")
     return {"present": present, "fetched": fetched, "missing": missing,
-            "n_hours": len(hours), "coverage": coverage}
+            "n_hours": len(hours), "coverage": coverage,
+            "upstream_last": newest}
 
 
 def main() -> int:
@@ -311,6 +387,14 @@ def main() -> int:
           f"of {r['n_hours']} hours")
     for t in r["missing"]:
         print(f"    missing: {t:%Y-%m-%d %H}Z")
+    # Exit 3 == "upstream simply does not have these yet", which is a different
+    # thing from a fetch that failed, and the caller should not read it as one.
+    nl = r.get("upstream_last")
+    if r["missing"] and nl is not None and all(t > nl for t in r["missing"]):
+        print(f"  every missing hour is after the upstream horizon "
+              f"{nl:%Y-%m-%dT%H:%M}Z -- nothing here failed, the data does not "
+              f"exist yet")
+        return 3
     return 0 if not r["missing"] else 1
 
 

@@ -518,6 +518,25 @@ def _assert_potential_temperature(path: Path) -> None:
 #      1-in-2 thinning outside LV3, and the error ellipse.  That is the tuned
 #      part and it is reused verbatim.
 # ---------------------------------------------------------------------------
+def _hfr_upstream_horizon(log: Path) -> str | None:
+    """The newest hour NDBC holds, as fetch_hfr_nrt just reported it.
+
+    Read from the log rather than by importing the fetcher: it runs as a
+    subprocess precisely so a hang or a crash in it cannot take the stage with
+    it, and importing it here would give that up to save a grep.  Returns None
+    if the marker is absent, which is what happens when the fetch never ran or
+    NDBC's own metadata read failed -- both cases where there is nothing
+    trustworthy to say about the horizon.
+    """
+    try:
+        for line in reversed(Path(log).read_text().splitlines()):
+            if "UPSTREAM-HORIZON" in line:
+                return line.split("UPSTREAM-HORIZON", 1)[1].split()[0]
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def stage_lv1_obs(ctx: Ctx) -> dict:
     out = C.scratch_dir("LV1", "Forc") / f"obs_HF_LV1_{ctx.yda}.nc"
     need = ("obs_type", "obs_value", "obs_error", "obs_Xgrid", "obs_Ygrid")
@@ -530,6 +549,9 @@ def stage_lv1_obs(ctx: Ctx) -> dict:
         return {"would_run": f"fetch_hfr_nrt.py + make_obs_from_hfr.py {ctx.yda}"}
 
     # -- 1. cache the surveys (gap only) --------------------------------------
+    # None unless a fetch actually ran and reported it; the gate below reads it
+    # on a path this block does not always take.
+    horizon = None
     rep = PF.check_hfr(ctx.t_da, ctx.t_fore)
     if not rep.ok:
         if not ctx.allow_download:
@@ -537,25 +559,43 @@ def stage_lv1_obs(ctx: Ctx) -> dict:
                 f"HFR is short ({rep.detail}) and downloading is disabled "
                 f"(--no-download).  Note PFM never fetches HFR, so with "
                 f"--no-download a cycle can only use hours already cached.")
+        # 900 s, not 3600.  The old ceiling existed because a window of hours
+        # upstream did not have cost ~100 s each in ERDDAP retries; fetch_hfr_nrt
+        # now probes ERDDAP once and skips the fallback wholesale when it is
+        # unreachable, so the same 18-missing-hour window that timed out at
+        # 3600 s on 2026-12-14 completes in 23 s.  A ceiling that cannot be hit
+        # by the ordinary failure mode is worth having low: the 2026-12-14 cycle
+        # spent its hour inside this call and died before 4D-Var, when the
+        # survey-count gate 20 lines below would have said the same thing in
+        # seconds and left the night's 4.75 h budget intact.
+        hfr_log = C.SCRATCH / "Log" / f"{ctx.yfore}_lv1_obs.log"
         rc = _run([C.PY, C.PYDIR / "fetch_hfr_nrt.py",
                    f"{ctx.t_da:%Y-%m-%d}", "--res", C.HFR_RES,
                    "--outdir", C.HFR_CACHE_NRT,
                    "--also-cache", C.HFR_CACHE_RETRO],
-                  log=C.SCRATCH / "Log" / f"{ctx.yfore}_lv1_obs.log",
-                  timeout=3600)
+                  log=hfr_log, timeout=900)
         # rc != 0 only means some hour is missing, which is survivable -- the
-        # coverage test below is the real gate.
+        # coverage test below is the real gate.  rc == 3 is the sharper case:
+        # every missing hour is past what upstream has published.
+        horizon = _hfr_upstream_horizon(hfr_log)
         rep = PF.check_hfr(ctx.t_da, ctx.t_fore)
-        print(f"    HFR after fetch: {rep.detail} (fetch rc={rc})")
+        print(f"    HFR after fetch: {rep.detail} (fetch rc={rc}"
+              + (f", upstream stops at {horizon}" if horizon else "") + ")")
 
     have, need_n = rep.resolved["have"], rep.resolved["need"]
     if have < C.HFR_MIN_HOURS:
+        why = (f"  Upstream (NDBC) has published nothing past {horizon}, so the "
+               f"missing hours do not exist to be fetched -- this is an upstream "
+               f"gap, not a failed download, and re-running will not help until "
+               f"NDBC catches up."
+               if horizon else
+               "  Check whether the HFR feed is down (NDBC and CoastWatch both) "
+               "before forcing this through.")
         raise RuntimeError(
             f"only {have}/{need_n} HFR surveys available for "
             f"{ctx.t_da:%Y-%m-%d}, below the {C.HFR_MIN_HOURS} needed.  A cycle "
             f"with too few observations produces an increment that is mostly "
-            f"prior, which is worse than not cycling: check whether the HFR feed "
-            f"is down (NDBC and CoastWatch both) before forcing this through.")
+            f"prior, which is worse than not cycling." + why)
 
     # -- 2. build the ROMS obs file ------------------------------------------
     # Caches passed in precedence order: retrospective first, so reprocessed data
