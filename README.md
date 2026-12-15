@@ -139,7 +139,8 @@ hindcasts**.
 | 2.5 m³/s  | 0.5088          | 2025-04-04 < t < 2025-05-02 |
 | 2 m³/s    | 0.5             | 2025-05-02 < t < 2026-08-04 |
 | 2 m³/s    | **0.39**        | 2026-08-04 < t < 2026-10-09 |
-| **1.5 m³/s** | 0.39         | t > 2026-10-09 |
+| **1.5 m³/s** | 0.39         | 2026-10-09 < t < 2026-11-05 |
+| from the IBWC gauges | from the IBWC gauges | t > 2026-11-05, see below |
 
 `dye_PB` 0.5 → 0.39 in `pfm_operational_input_new.py`, committed directly in the
 operational clone, so effective the same day.
@@ -150,6 +151,51 @@ effective date is not inferred from the commit: PB discharge is written into
 `river_transport[:,5]`, and in the archived river forcing it is −2.000 through
 `river_LV4_2026100800.nc` and −1.500 from `river_LV4_2026100900.nc` onward. So
 the change took effect with the 2026-10-09 00Z forecast.
+
+#### From the gauges, 2026-11-05 onward
+
+`river_functions.set_dynamic_PB` sets both values each night from two IBWC
+gauges: **SAB**, the treatment plant influent, and **PB**, the raw channel to the
+beach. C is the plant capacity, `PB_SAB_CAPACITY` = 0.8 m³/s. The constants 1.5
+and 0.39 remain only as a fallback.
+
+| first 00Z forecast | Q | dye | commits on `main` |
+|---|---|---|---|
+| 2026-11-05 | SAB | PB / SAB, at most 1 | `5424f6d`, switched on by `a277030` |
+| 2026-12-08 | SAB + PB | PB / Q | `208c94e` (formula), `0a0c226` and `363deb9` (which data window) |
+| *pending* (pushed 2026-12-15) | min(SAB, C) + PB | PB / Q | `01f76f1` |
+| *pending* (on `adding_DA` only) | same | same | `31f21df` on `adding_DA`: each gauge picks its own data window |
+
+**Fill in the pending dates from the output, not from memory.** The first two
+were read from source 6 of the archived `river_LV4_*.nc` files and agree with the
+operational clone's reflog. The night's log also shows which version ran: the
+0.8 cap prints a `SAB treated` line.
+
+Why each one changed:
+
+- **Sum of the gauges.** The gauges are on parallel paths, so PB / SAB is not a
+  fraction of anything. When the plant was bypassed it broke: the 2026-12-03 to
+  12-05 forecasts ran with Q of only 0.04 to 0.09 m³/s at dye 1.0, far too little
+  sewage.
+- **Capacity cap.** What the plant cannot treat returns to the channel above the
+  PB gauge, so SAB + PB counted it twice. Q was too high and dye too low whenever
+  SAB was above 0.8. The raw load, Q × dye, was right. 0.8 is the design rate,
+  not a measurement.
+- **Separate windows.** A SAB outage used to push PB off its current reading too.
+  PB alone is the raw load. If SAB has no usable data, 0.8 m³/s of treated flow
+  is assumed.
+
+These forecasts used the constants instead, because the gauge data was too thin:
+2026-11-19, 2026-12-06 and 2026-12-07.
+
+To back one out:
+
+- **Gauges altogether:** `PFM['dynamic_PB_values'] = False` in
+  `pfm_operational_input_new.py`. Runs on the constants.
+- **Capacity cap only:** set `PB_SAB_CAPACITY` to 99 in `river_functions.py`.
+  Gives SAB + PB exactly.
+- **Separate windows:** `git revert` its commit. It edits the same code as the
+  cap, so revert it before reverting `01f76f1`.
 
 ### Tijuana River — Q_TJ
 
@@ -370,6 +416,10 @@ These affect whether and how the model runs, not what it produces.
 - **2026-09-29** — default branch renamed `PHM_development` → `main`; `master`
   deleted. Runner scripts now verify the branch switch succeeded and exit if it
   did not, instead of continuing on whatever branch was checked out.
+- *pending* — every forecast log starts with a `code version` line giving the
+  branch, commit and commit date, and saying if tracked files had uncommitted
+  edits. Before this, the version behind a run has to be worked out from the
+  operational clone's reflog.
 
 ## Near misses
 
