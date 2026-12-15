@@ -184,7 +184,11 @@ squeue -h -u "$(id -un)" >/dev/null 2>&1 \
     || fail "slurm client cannot reach the controller (SLURM_CONF=${SLURM_CONF:-unset})"
 
 BRANCH=$(git -C "${PFM_ROOT}" rev-parse --abbrev-ref HEAD 2>/dev/null)
+COMMIT=$(git -C "${PFM_ROOT}" log -1 --format='%h (%cd)' --date=iso 2>/dev/null)
+[[ -n "$(git -C "${PFM_ROOT}" status --porcelain --untracked-files=no 2>/dev/null)" ]] \
+    && COMMIT="${COMMIT}  + UNCOMMITTED EDITS"
 echo "  branch    ${BRANCH:-unknown}"
+echo "  commit    ${COMMIT:-unknown}"
 echo "  python    ${PY}"
 echo "  slurm     $(command -v sbatch), SLURM_CONF=${SLURM_CONF:-unset}"
 
