@@ -66,6 +66,14 @@ _ERDDAP_UP: bool | None = None
 # How long one probe of ERDDAP may take before it counts as unreachable.
 ERDDAP_PROBE_TIMEOUT = 20
 
+# NDBC rebuilds its aggregation in place, so a single read of the time axis can
+# land mid-rebuild and report a horizon hours short of the truth.  Read it up to
+# this many times and keep the one that reaches furthest.  See ndbc_sync.
+NDBC_TIME_READS = 3
+# Seconds between those reads.  Long enough that a rebuild in progress has moved
+# on, short enough to be noise next to a 4 h cycle.
+NDBC_TIME_PAUSE = 5.0
+
 # An hour can EXIST upstream with nothing in it: NDBC publishes the timestamp
 # before the radials are assembled.  Measured 2026-10-07, 6 km's newest hour was
 # 0.0% covered and the one before it 8.8% against a ~21% steady state.  Writing
@@ -151,30 +159,113 @@ def _write_hour(out: Path, t: DT.datetime, lat: np.ndarray, lon: np.ndarray,
 _NDBC: dict = {}
 
 
-def ndbc_meta(res: str) -> dict:
-    """Open the NDBC aggregation once; keep its axes and the LV1 slice.
+def _ndbc_open(res: str) -> dict:
+    """One independent read of the aggregation: handle, axes and the LV1 slice.
 
     The full grid is large (2 km is 1099 x 700) but OPeNDAP ships only the box we
-    ask for, so the cost is this one-off metadata read.
+    ask for, so the cost is this one metadata read.  Split out of ndbc_meta so
+    ndbc_sync can take several reads and keep the best one.
     """
+    d = nc.Dataset(NDBC_URL.format(res=res))
+    lat = np.asarray(d.variables["lat"][:], float)
+    lon = np.asarray(d.variables["lon"][:], float)
+    tv = d.variables["time"]
+    times = np.array([x.replace(microsecond=0) for x in nc.num2date(
+        np.asarray(tv[:], float), tv.units,
+        only_use_cftime_datetimes=False)])
+    jj = np.where((lat >= LAT_LO) & (lat <= LAT_HI))[0]
+    ii = np.where((lon >= LON_LO) & (lon <= LON_HI))[0]
+    if not jj.size or not ii.size:
+        d.close()
+        raise RuntimeError(
+            f"the LV1 box ({LAT_LO}..{LAT_HI} N, {LON_LO}..{LON_HI} E) does "
+            f"not intersect the NDBC {res} grid")
+    return dict(ds=d, times=times, lat=lat[jj], lon=lon[ii],
+                jsl=slice(int(jj[0]), int(jj[-1]) + 1),
+                isl=slice(int(ii[0]), int(ii[-1]) + 1))
+
+
+def _ndbc_close(meta: dict) -> None:
+    """Close a read we are not keeping."""
+    try:
+        meta["ds"].close()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def ndbc_meta(res: str) -> dict:
+    """The memoised read of the NDBC aggregation, opening it if need be."""
     if res not in _NDBC:
-        d = nc.Dataset(NDBC_URL.format(res=res))
-        lat = np.asarray(d.variables["lat"][:], float)
-        lon = np.asarray(d.variables["lon"][:], float)
-        tv = d.variables["time"]
-        times = np.array([x.replace(microsecond=0) for x in nc.num2date(
-            np.asarray(tv[:], float), tv.units,
-            only_use_cftime_datetimes=False)])
-        jj = np.where((lat >= LAT_LO) & (lat <= LAT_HI))[0]
-        ii = np.where((lon >= LON_LO) & (lon <= LON_HI))[0]
-        if not jj.size or not ii.size:
-            raise RuntimeError(
-                f"the LV1 box ({LAT_LO}..{LAT_HI} N, {LON_LO}..{LON_HI} E) does "
-                f"not intersect the NDBC {res} grid")
-        _NDBC[res] = dict(ds=d, times=times, lat=lat[jj], lon=lon[ii],
-                          jsl=slice(int(jj[0]), int(jj[-1]) + 1),
-                          isl=slice(int(ii[0]), int(ii[-1]) + 1))
+        _NDBC[res] = _ndbc_open(res)
     return _NDBC[res]
+
+
+def ndbc_sync(res: str, need: DT.datetime | None = None,
+              reads: int = NDBC_TIME_READS,
+              pause: float = NDBC_TIME_PAUSE) -> DT.datetime | None:
+    """Read the time axis up to `reads` times; keep the read reaching furthest.
+
+    NDBC rebuilds hfradar_uswc_* in place, and a read landing mid-rebuild reports
+    a time axis hours shorter than reads taken either side of it.  Measured
+    2026-12-15: a read at 06:12 gave a newest hour of 2026-12-15T02:00Z and one
+    at 06:16 gave 2026-12-14T21:00Z -- five hours BACKWARDS in four minutes.  The
+    window fetched in between cached 22 of 25 hours when all 25 existed upstream,
+    and on 2026-12-14 the same oscillation ran 19Z -> 16Z -> 20Z -> 17Z -> 22Z
+    across a morning.  A short read is not a different dataset, it is this one
+    caught half-written, so the longest of several reads is the honest answer and
+    the short ones carry nothing worth keeping.
+
+    Why this keeps a whole read rather than a maximum.  The obvious shape -- take
+    max() over several time axes and hold one handle -- would be WRONG.
+    fetch_hour_ndbc turns an hour into a POSITION in its handle's time dimension,
+    so the axis and the handle it indexes have to come from the same read; a
+    union of axes would index the live handle at offsets that do not mean what
+    they say.  So each read is kept or discarded whole, and the winner is what
+    gets memoised for the fetch that follows.
+
+    `need` is the last hour the caller actually wants.  A read that already
+    reaches it ends the loop: a healthy night pays for exactly one read, and only
+    a window that looks short pays for the rest.  Returns the best horizon seen,
+    or None if every read failed.
+    """
+    best_t, best = None, None
+    seen = []
+    for n in range(max(1, reads)):
+        if n:
+            time.sleep(pause)
+        _NDBC.pop(res, None)
+        try:
+            cand = _ndbc_open(res)
+        except Exception as e:  # noqa: BLE001
+            print(f"    NDBC {res} time-axis read {n+1}/{reads} FAILED: "
+                  f"{type(e).__name__}: {str(e)[:60]}")
+            continue
+        newest = max(cand["times"]) if len(cand["times"]) else None
+        seen.append(newest)
+        if newest is None:
+            _ndbc_close(cand)
+            continue
+        if best_t is None or newest > best_t:
+            if best is not None:
+                _ndbc_close(best)
+            best_t, best = newest, cand
+        else:
+            _ndbc_close(cand)
+        if need is not None and best_t >= need:
+            break
+
+    if best is None:
+        print(f"    NDBC {res}: no read of the time axis succeeded")
+        return None
+    _NDBC[res] = best
+    if len(seen) > 1:
+        spread = [f"{t:%m-%dT%H}Z" if t else "none" for t in seen]
+        print(f"    NDBC {res} time axis read {len(seen)}x: {', '.join(spread)} "
+              f"-- keeping {best_t:%Y-%m-%dT%H:%M}Z")
+        if any(t is not None and t < best_t for t in seen):
+            print(f"      (the reads DISAGREE -- the aggregation is being "
+                  f"rebuilt; a single read would have under-reported it)")
+    return best_t
 
 
 def fetch_hour_ndbc(t: DT.datetime, res: str) -> tuple | None:
@@ -308,6 +399,13 @@ def fetch_window(start_date: str, res: str, outdir: Path,
     outdir.mkdir(parents=True, exist_ok=True)
     caches = [outdir] + list(caches or [])
 
+    # Settle the time axis BEFORE deciding which hours exist.  fetch_hour_ndbc
+    # silently returns None for an hour the axis does not list, so a read caught
+    # mid-rebuild does not fail loudly -- it quietly turns hours that are on the
+    # server into "missing", and the window comes up short for no visible reason.
+    # Stops at the first read that already covers the window.
+    synced = ndbc_sync(res, need=hours[-1]) if source == "ndbc" else None
+
     present, fetched, missing, coverage = 0, 0, [], []
     for t in hours:
         hit = already_cached(t, caches, res)
@@ -357,6 +455,13 @@ def fetch_window(start_date: str, res: str, outdir: Path,
     # fetch; "upstream stops at 12-13 06Z" ends the question.  The marker line
     # is parsed by stage_lv1_obs, so keep its shape.
     newest = ndbc_newest(res) if source == "ndbc" else None
+    # A hard read inside the loop (the stale-handle path) can have reopened the
+    # aggregation onto a shorter axis since the sync.  Report the furthest
+    # horizon this run ever saw, not the last one it happened to read: that is
+    # both the honest number and the safe one, because a LARGER horizon makes the
+    # "upstream simply has not published these" verdict HARDER to reach.
+    if synced is not None and (newest is None or synced > newest):
+        newest = synced
     if newest is not None:
         print(f"    UPSTREAM-HORIZON {newest:%Y-%m-%dT%H:%M}Z  "
               f"(newest hour NDBC {res} holds)")
