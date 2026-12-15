@@ -1696,12 +1696,22 @@ def get_forecasted_Q_IBWC(pkl_fnm):
 #   SAB  Discharge.Telemetry-ADS-mgd@11-SAB-Pre      plant influent  -> Q_PB_tot
 #   PB   Discharge.Telemetry-ADS-mgd@11-PUNTA-BANDERA beach channel  -> Q_PB_WW
 #
-# These are PARALLEL paths, not nested ones.  The diversion that feeds the
-# beach channel sits UPSTREAM of the plant, so channel water never crosses the
-# influent gauge, and both paths reach the ocean at Punta Bandera: treated
-# effluent from the plant plus raw flow down the channel.  The key 'Q_PB_tot'
-# is therefore a misnomer kept for compatibility -- it is the influent alone,
-# not the total.  set_dynamic_PB forms the total as SAB + PB.
+# These are PARALLEL paths, not nested ones, but they share one term.  Flow is
+# diverted to the beach channel before the influent gauge (direct bypass, D),
+# and whatever reaches the plant beyond its capacity C goes back into the
+# channel UPSTREAM of the channel gauge (overflow, O):
+#
+#     SAB = T + O        T = min(SAB, C)        treated, to the ocean
+#     PB  = D + O        O = max(0, SAB - C)    raw, to the ocean
+#
+# So the total reaching the ocean is PB + T, NOT PB + SAB: the latter counts
+# the overflow at both gauges.  All of PB is raw.  This is the flow chart in
+# mspydell/research/Ent_obs/ipynb_files/make_river_flow_for_Kasia.ipynb.
+# The return of O to the channel is the working picture, not a measurement,
+# and C is the design rate (PB_SAB_CAPACITY).
+#
+# The key 'Q_PB_tot' is a misnomer kept for compatibility -- it is the
+# influent alone, not the total.
 #
 # Both requests pass UnitID=128, so the CSVs arrive in m3/s already, and
 # Timezone=0, so the stamps are UTC and compare directly with PFM['fetch_time'].
@@ -1800,6 +1810,16 @@ PB_MAX_END_GAP_H   = 6.0    # the newest valid sample must be this close to the
                             # window's end.  This is what keeps the mean about
                             # NOW: data may be missing from the middle or the
                             # leading edge, but not from the end.
+PB_SAB_CAPACITY    = 0.8    # m3/s the SAB plant can treat; influent beyond this
+                            # overflows to the channel and is already in the
+                            # PB gauge.  The 800 L/s design rate, not measured.
+                            # The check is PB >= SAB - C (the bypass D cannot
+                            # be negative): on daily means from 2025-12 to
+                            # 2026-12-14 that fails by over 0.05 m3/s on 11% of
+                            # days at 0.8, 3% at 0.9 and 1% at 1.0, so the real
+                            # capacity may be a little higher.  The plant was
+                            # still ramping up before 2025-12, so this constant
+                            # is wrong for a hindcast earlier than that.
 PB_MGD_PER_CMS     = 22.824465
 
 
@@ -2018,11 +2038,19 @@ def set_dynamic_PB(PFM):
     reading is negated here.  Getting this wrong turns Punta Bandera into an
     intake, which is why it is asserted below rather than trusted.
 
-    Formulation.  The gauges measure parallel paths, so the discharge into
-    the ocean is the sum and the dye is the raw fraction of that sum:
+    Formulation.  The plant treats what reaches it up to its capacity; the
+    rest overflows into the channel and is already in the channel gauge.  The
+    discharge is treated + channel, and the dye is the raw fraction of it:
 
-        Q_PB   = -(q_sab + q_ww)
-        dye_PB =   q_ww / (q_sab + q_ww)
+        q_treat = min(q_sab, PB_SAB_CAPACITY)
+        Q_PB    = -(q_treat + q_ww)
+        dye_PB  =   q_ww / (q_treat + q_ww)
+
+    The raw load Q*dye is q_ww whatever the capacity; the cap only removes
+    dilution water that was never there.  It is applied to the window mean,
+    not per sample: hour by hour PB >= SAB - C fails 27% of the time against
+    11% for daily means, so the daily cycle is evidently smoothed between the
+    gauges.
 
     Policy, in tiers:
       1. NOWCAST -- record no more than PB_MAX_STALE_DAYS old, and the
@@ -2141,14 +2169,18 @@ def set_dynamic_PB(PFM):
         print('    NOTE  the %d-day window was too thin (%s); using the %d-day mean'
               % (PB_WINDOW_DAYS[0], why[0].split(': ', 1)[1], nd))
 
-    # The two gauges measure PARALLEL paths (see the module header), so the
-    # discharge at Punta Bandera is their SUM and the dye is the raw fraction
-    # of that sum:
+    # The discharge at Punta Bandera is the treated flow plus the channel, and
+    # the dye is the raw fraction of it (see the module header):
     #
-    #     q_ocean = q_sab + q_ww        plant effluent + raw channel
+    #     q_treat = min(q_sab, C)       the plant treats up to its capacity
+    #     q_ocean = q_treat + q_ww      treated effluent + raw channel
     #     dye     = q_ww / q_ocean      bounded in [0,1] by construction
     #
-    # This supersedes q_ocean = q_sab with dye = q_ww / q_sab, which assumed
+    # Not q_sab + q_ww, which was used until 2026-12-15: the influent beyond C
+    # overflows into the channel above its gauge, so that counted it twice.
+    # The two agree whenever q_sab <= C, which includes the 2026-12 bypass.
+    #
+    # Before that it was q_ocean = q_sab with dye = q_ww / q_sab, which assumed
     # the channel was a SUBSET of the influent.  It is not.  Over the 20 days
     # to 2026-12-07 the two gauges correlate at -0.53, and during the bypass
     # that began 2026-12-01 the channel read up to 20x the influent -- which a
@@ -2158,10 +2190,10 @@ def set_dynamic_PB(PFM):
     # too little) and logged it as a success.  Clamping an impossible ratio
     # hid the one fact that mattered: the formula's own assumption had failed.
     #
-    # The new ratio cannot leave [0,1], so there is nothing to clamp, and it
-    # agrees with the old one to a few percent whenever the plant runs
+    # This ratio cannot leave [0,1], so there is nothing to clamp, and it
+    # agrees with that old one to a few percent whenever the plant runs
     # normally and q_ww << q_sab (2026-11-29: 0.134 against 0.155).
-    q_sab = means['Q_PB_tot', nd]        # SAB-Pre influent -> treated effluent
+    q_sab = means['Q_PB_tot', nd]        # SAB-Pre influent, before the cap
     q_ww  = means['Q_PB_WW',  nd]        # beach channel, raw
     if not np.isfinite(q_sab) or not np.isfinite(q_ww):
         return keep_static('the %d-day mean is NaN (sab=%s, ww=%s)'
@@ -2174,7 +2206,9 @@ def set_dynamic_PB(PFM):
                            'ww=%.4f m3/s); neither gauge can read below zero'
                            % (nd, q_sab, q_ww))
 
-    q_ocean = q_sab + q_ww
+    q_treat = min(q_sab, PB_SAB_CAPACITY)
+    q_over  = q_sab - q_treat            # already inside q_ww
+    q_ocean = q_treat + q_ww
     if q_ocean <= 0.0:
         return keep_static('the %d-day total discharge is %.4f m3/s, '
                            'not positive' % (nd, q_ocean))
@@ -2208,7 +2242,16 @@ def set_dynamic_PB(PFM):
           % (prov['valid_hours']['Q_PB_WW', nd],
              prov['end_gap_h']['Q_PB_WW', nd],
              100 * prov['coverage']['Q_PB_WW', nd]))
-    print('    total        ' + _pb_fmt_q(q_ocean) + '   (influent + channel)')
+    print('    SAB treated  ' + _pb_fmt_q(q_treat)
+          + '   = min(influent, capacity %.2f)' % PB_SAB_CAPACITY)
+    if q_over > 0.0:
+        print('    SAB overflow ' + _pb_fmt_q(q_over)
+              + '   to the channel; already in the PB gauge, not added')
+    print('    total        ' + _pb_fmt_q(q_ocean) + '   (treated + channel)')
+    if q_ww < q_over - 0.05:
+        print('    NOTE  the channel carries less than the implied overflow; the '
+              'plant is treating more')
+        print('          than PB_SAB_CAPACITY, or a gauge is off.')
     if prov['sab_dropout_hours'].get(nd, 0.0) > 0:
         print('    NOTE  SAB telemetry was out for %.1f h of this window; those '
               'samples are excluded,' % prov['sab_dropout_hours'][nd])
