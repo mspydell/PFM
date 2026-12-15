@@ -10,6 +10,7 @@ sys.path.append('../driver')
 
 def driver_run_forecast_LV1234( pkl_fnm ):
     t00 = datetime.now()
+    print('code version: ' + utilfuns.code_version())
     # upon initialization, make the model_info.pkl file
     #initfuns.initialize_model( input_py_full, pkl_fnm )
     

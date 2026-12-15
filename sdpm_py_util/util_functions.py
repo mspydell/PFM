@@ -12,6 +12,37 @@ sys.path.append('../sdpm_py_util')
 import init_funs_forecast as initfuns
 
 
+def code_version():
+    """One line saying which commit this code is, for the top of a run log.
+
+    A commit date is not a deployment date, so without this the version behind
+    a forecast can only be reconstructed from the operational clone's reflog.
+    Never raises: not knowing the version is no reason to lose a forecast.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+
+    def git(*args):
+        r = subprocess.run(['git', '-C', here] + list(args), timeout=30,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.decode(errors='replace').strip()[:120])
+        return r.stdout.decode(errors='replace').strip()
+
+    try:
+        line = '%s %s' % (git('rev-parse', '--abbrev-ref', 'HEAD'),
+                          git('log', '-1', '--format=%h (%cd)', '--date=iso'))
+        # untracked files are ignored: the working trees are full of them
+        edited = git('status', '--porcelain', '--untracked-files=no').splitlines()
+        if edited:
+            line += '  + UNCOMMITTED EDITS: ' + ', '.join(
+                e.split(None, 1)[-1] for e in edited[:5])
+            if len(edited) > 5:
+                line += ' and %d more' % (len(edited) - 5)
+        return line
+    except Exception as e:                                       # noqa: BLE001
+        return 'unknown (%s: %s)' % (type(e).__name__, e)
+
+
 def archive_hind_nc(nc_type,lvl_str,pkl_fnm):
     PFM = initfuns.get_model_info(pkl_fnm)
     if nc_type == 'his':
