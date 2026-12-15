@@ -82,6 +82,11 @@ cd /home/ffeddersen/PFM_NEW/ddPCR_ENT
 echo "Now making the ENT-dye  plots"
 ./make_ENT_Dye_Plots.sh
 
+# next make the ddPCR and Model ENT comparison stuff
+cd /home/ffeddersen/PFM_NEW/ModelQC/ModelENT_vs_ddPCRENT
+echo "Now making the ENT ddPCR vs Model ENT   plots"
+./make_ENTall_plots.sh 
+
 # now make PTB flowrate and mv qc fig
 cd /home/ffeddersen/PFM_NEW/ModelQC/FlowRate
 ./make_Flowrate_Plot.sh

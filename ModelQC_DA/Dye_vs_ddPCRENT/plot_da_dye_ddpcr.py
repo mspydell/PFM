@@ -9,8 +9,8 @@ Inputs (all caches, nothing re-read from the his files here):
 Outputs (plots_web/):
   - da_dye_ddpcr_timeseries.png: 3 panels, dye left axis / ENT right axis tied so ENT 1413 <-> dye 1e-5,
     QC-website risk bands, x in Pacific time, r vs ddPCR (log10, same samples as the scatter) per source
-  - da_dye_ddpcr_scatter.png: 2x2, ddPCR ENT (x) vs dye (mean over sample hour +/- 3 h, y) as on the
-    dashboard, per station + all, r of log10 and log-log least-squares best-fit lines
+  - da_dye_ddpcr_scatter.png: one panel, all three beaches (marker = station), ddPCR ENT (x) vs dye (mean
+    over sample hour +/- 3 h, y) as on the dashboard, r of log10 and log-log least-squares fit per run
   - da_dye_ddpcr_samples.csv (in the DA cache, not figures): the matched samples
 Usage: python plot_da_dye_ddpcr.py [start, default 2026-10-19]
 """
@@ -43,7 +43,7 @@ DA_SITE = {st: st.replace('-', '') for st in OPS_SITE}
 FIG = os.path.join(HERE, 'plots_web')   # website figures, as in the other QC folders
 TZ = ZoneInfo('America/Los_Angeles')
 
-STATIONS = {'EH-030': 'EH-030 Imperial Beach Pier', 'IB-068': 'IB-068 Silver Strand', 'IB-079': 'IB-079 Avenida Lunar'}  # south to north (panel order)
+STATIONS = {'EH-030': 'Imperial Beach Pier', 'IB-068': 'Silver Strand', 'IB-079': 'Avenida Lunar'}  # south to north (panel order)
 SOURCES = {'ops': ('Operational Day 1', '#eb6834', 'o'), 'da': ('PFM DA', '#2a78d6', '^')}   # same as the SBOO currents plot
 DT = 3                                   # +/- hours around the sample hour
 DYE_THR, ENT_THR = 1e-5, 1413
@@ -119,7 +119,8 @@ def plot_timeseries(dye, obs, t0, t1):
             h2, l2 = axr.get_legend_handles_labels()
             ax.legend(h1 + h2, l1 + l2, loc='upper left', fontsize=8, ncol=4, framealpha=0.9)
     axes[-1].set_xlim(t0, t1)
-    axes[-1].xaxis.set_major_locator(mdates.DayLocator(interval=2, tz=TZ))
+    axes[-1].xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO, tz=TZ))   # weekly labels
+    axes[-1].xaxis.set_minor_locator(mdates.DayLocator(tz=TZ))                             # daily ticks
     axes[-1].xaxis.set_major_formatter(mdates.DateFormatter('%b %d', tz=TZ))
     axes[-1].set_xlabel('Date (Pacific time, PDT/PST)')
     fig.suptitle('Shoreline total dye: operational Day 1 vs PFM DA, with ddPCR ENT', fontsize=13)
@@ -129,34 +130,38 @@ def plot_timeseries(dye, obs, t0, t1):
     print(path)
 
 
+STATION_MARKERS = {'EH-030': 'o', 'IB-068': '^', 'IB-079': 's'}
+
+
 def plot_scatter(obs):
-    panels = list(STATIONS) + ['all']
-    fig, axes = plt.subplots(2, 2, figsize=(11, 10), sharex=True, sharey=True)
-    for ax, st in zip(axes.flat, panels):
-        o = obs if st == 'all' else obs[obs['station'] == st]
-        for src, (label, color, marker) in SOURCES.items():
-            x, y, r, fit = log_fit(o, src)
-            ax.scatter(x, y, s=45, c=color, marker=marker, edgecolors='white', lw=0.8,
-                       label=f'{label} (n={len(x)}, r={r:.2f})')
-            if fit is not None:   # best-fit line in log-log space, drawn over the sampled ENT range
-                slope, icpt, eq = fit
-                xf = np.logspace(np.log10(x.min()), np.log10(x.max()), 50)
-                ax.plot(xf, 10 ** (icpt + slope * np.log10(xf)), color=color, lw=1.8, label=f'  {eq}')
-        ax.axhline(DYE_THR, color='gray', lw=0.8, ls='--')
-        ax.axvline(ENT_THR, color='red', lw=0.8, ls=':')
-        ax.set_xscale('log')
-        ax.set_yscale('log')
-        ax.set_xlim(ENT_LO, ENT_HI)   # same ddPCR range as the time-series right axis (tied to the dye axis)
-        ax.set_ylim(DYE_LO, DYE_HI)
-        ax.grid(alpha=0.3)
-        ax.set_title('All three stations' if st == 'all' else STATIONS[st], fontsize=11)
-        ax.legend(loc='lower right', fontsize=8)
-    for ax in axes[1]:
-        ax.set_xlabel('ddPCR ENT (copies/100 ml)')
-    for ax in axes[:, 0]:
-        ax.set_ylabel(f'Total dye (mean of sample hour +/- {DT} h)')
-    fig.suptitle(f'ddPCR ENT vs dye, {obs["time"].min():%Y-%m-%d} to {obs["time"].max():%Y-%m-%d} '
-                 '(r and best-fit lines of log10 values)', fontsize=13)
+    """One panel, all three beaches: ddPCR ENT (x) vs dye (y), color = run, marker = station,
+    r and log-log best-fit line of each run over all stations."""
+    fig, ax = plt.subplots(figsize=(8.5, 8))
+    ax.axhline(DYE_THR, color='gray', lw=0.8, ls='--')
+    ax.axvline(ENT_THR, color='red', lw=0.8, ls=':')
+    for src, (label, color, _) in SOURCES.items():
+        for st, mk in STATION_MARKERS.items():
+            x, y, _, _ = log_fit(obs[obs['station'] == st], src)
+            ax.scatter(x, y, s=50, c=color, marker=mk, edgecolors='black', lw=0.5, zorder=3, label=f'{label}, {STATIONS[st]}')
+        x, y, r, fit = log_fit(obs, src)
+        if fit is not None:   # best-fit line in log-log space, drawn over the sampled ENT range
+            slope, icpt, eq = fit
+            xf = np.logspace(np.log10(x.min()), np.log10(x.max()), 50)
+            ax.plot(xf, 10 ** (icpt + slope * np.log10(xf)), color=color, lw=1.8, ls='--', label=f'{label} fit: {eq}')
+        ax.text(0.99, 0.02 + 0.045 * (src == 'ops'), f'{label}: r = {r:.2f} (n={len(x)})', transform=ax.transAxes,
+                ha='right', va='bottom', fontsize=10, color=color, fontweight='bold',
+                bbox=dict(facecolor='white', alpha=0.8, lw=0))
+    ax.set_xscale('log')
+    ax.set_yscale('log')
+    ax.set_xlim(ENT_LO, ENT_HI)   # same ddPCR range as the time-series right axis (tied to the dye axis)
+    ax.set_ylim(DYE_LO, DYE_HI)
+    ax.grid(alpha=0.3)
+    ax.legend(loc='upper left', fontsize=8, framealpha=0.9)
+    ax.set_xlabel('ddPCR ENT (copies/100 ml)')
+    ax.set_ylabel(f'Total dye (mean of sample hour +/- {DT} h)')
+    ax.set_title(f'ddPCR ENT vs dye, all three beaches, operational Day 1 vs PFM DA\n'
+                 f'{obs["time"].min():%Y-%m-%d} to {obs["time"].max():%Y-%m-%d} (r and best-fit lines of log10 values)',
+                 fontsize=11)
     fig.tight_layout()
     path = os.path.join(FIG, 'da_dye_ddpcr_scatter.png')
     fig.savefig(path, dpi=150)
